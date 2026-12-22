@@ -24,7 +24,7 @@ Joint J6 mostly acts on the x axis of the tank, J7 on the y axis.
 
 ## 🐠 Software
 
-- MATLAB R2024a or newer, not older than the release the model was last saved in, with Simulink, Simscape Multibody and Reinforcement Learning Toolbox. The arm meshes come from the [Robotics System Toolbox Robot Library Data](https://www.mathworks.com/matlabcentral/fileexchange/98714-robotics-system-toolbox-robot-library-data).
+- MATLAB R2024a or newer, not older than the release the model was last saved in, with Simulink, Simscape Multibody and Reinforcement Learning Toolbox
 - Ansys Fluent 2025 R1, only for the co-simulation
 - Python 3 with NumPy, only for the helper scripts
 
@@ -42,6 +42,7 @@ rlKinova_marsRover_fluent_via_files/      Simulink side; work from this folder
 ├── SloshBaselineAgent.m                  baselines S, H, T and TS
 ├── tools/                                see below
 ├── data/rover_paths_smooth_v3.mat        5000 rover routes
+├── CAD/Geometry/kinova_meshes/           arm meshes by Kinova, BSD license
 └── CAD, images, Libraries, …            MathWorks rover example
 glass_liquid_sloshing_simulink/           Fluent side
 ├── BOX_V2_2_fix1_coarse/                 working case: UDF, mesh, golden case, reset script
@@ -82,7 +83,7 @@ Tools:
 5. *File → Read → Case & Data*: `vessel_box_coarse_golden.cas.h5`. This is the start state of every episode, with the water at rest.
 6. *File → Read → Scheme*: `reset_flag_box_coarse.scm`. Repeat in every Fluent session.
 7. Check the time step (0.0005 s, 10 iterations) and the Execute Command `(reset-if-flag)`: Time Step, Every 1.
-8. Start the calculation, then run `CompareControllers_M29S.mlx` with `liquid = 'fluent'`, or `TrainSAC…_MLP_M28-F.mlx`.
+8. Start the calculation, then run `CompareControllers_M29S.mlx` with `liquid = 'fluent'`, or `TrainSAC…_MLP_M28-F.mlx`. The training script is saved with the settings of our run: it starts from a warm-up recorded on two computers, which is not in git. To start from scratch, set `importWarmup = false`.
 
 After changing the time step, run `python3 configure_case.py --rho-operating 1.138 --cfd-dt <step in s>` in the case folder and rebuild the UDF.
 
