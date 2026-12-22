@@ -1,0 +1,108 @@
+--- BOX_V2_2/io_fluent-simulink_udf_vessel-box_BOX_V2_2.c
++++ BOX_V2_2-fix1/io_fluent-simulink_udf_vessel-box_BOX_V2_2.c
+@@ -466,6 +466,10 @@
+ /* BOX22_PURE_END */
+ 
+ static int box22_fault_reported = 0;
++/* fix1: IO rank only. A failed feed publication is reported at once, but the
++ * stop (pose_valid = 0, motion_fault = 1) waits for the next global reduction,
++ * so that every compute rank stops the mesh at the same CFD step. */
++static int box22_publish_failed = 0;
+ static void box22_clear_error(void)
+ {
+     box22_fault_reported = 0;
+@@ -477,10 +481,8 @@
+     }
+ }
+ 
+-static void box22_fault(const char *reason)
++static void box22_report(const char *reason)
+ {
+-    pose_valid = 0;
+-    motion_fault = 1;
+     if (!UDF_IO_NODE_P || box22_fault_reported) return;
+     box22_fault_reported = 1;
+     const char *feed = resolve_path_env("UDF_FEED_OUT", DEFAULT_FEED_OUT);
+@@ -508,6 +510,14 @@
+             reason, CURRENT_TIME, feed);
+ }
+ 
++/* Call only where every compute rank takes the same branch. */
++static void box22_fault(const char *reason)
++{
++    pose_valid = 0;
++    motion_fault = 1;
++    box22_report(reason);
++}
++
+ /* Полный сброс UDF-состояния между эпизодами.
+  * Вызывается на всех compute-процессах после broadcast reset_udf.ok.
+  * Следующий валидный pose заново задаст CX/CY/CZ/Q и базу C0/Q0.
+@@ -520,6 +530,7 @@
+     t_prev_out   = -1.0;
+     motion_time_valid = 0;
+     motion_fault = 0;
++    box22_publish_failed = 0;   /* fix1 */
+     motion_last_time = -1.0;
+     motion_calls_at_time = 0;
+     motion_calls_window = motion_updates_window = motion_repeats_window = 0;
+@@ -708,7 +719,7 @@
+     int got_pose = 0;
+     if (run_start_wall_s == 0) run_start_wall_s = (long)time(NULL);
+     if (!startup_message_shown && UDF_IO_NODE_P) {
+-        Message("BOX_V2_2 (explicit density, measured axes, diagnostics) loaded; SKIP=%d; zone %d; "
++        Message("BOX_V2_2-fix1 (explicit density, measured axes, diagnostics) loaded; SKIP=%d; zone %d; "
+                 "gravity mode %d; wall loads %d (walls %d, shear %d); shell in feed %d; "
+                 "%d-column feed; diagnostic CSV feed.dat.box_v2_2.csv unless UDF_DIAG_ENABLE=0.\n",
+                 SKIP, ZONE_VESSEL_LIQ, UDF_GRAVITY_MODE, UDF_WALL_LOADS, N_WALLS,
+@@ -776,7 +787,7 @@
+ #endif
+ 
+     /* All ranks must take the same branch before later collectives. */
+-    if (UDF_GSUM((real)motion_fault) > 0.0) {
++    if (UDF_GSUM((real)(motion_fault || box22_publish_failed)) > 0.0) {   /* fix1 */
+         box22_fault("motion_fault");
+         return;
+     }
+@@ -1029,7 +1040,7 @@
+     const char *feed_out =
+         resolve_path_env("UDF_FEED_OUT", DEFAULT_FEED_OUT);
+ 
+-    if (UDF_GSUM((real)motion_fault) > 0.0) {
++    if (UDF_GSUM((real)(motion_fault || box22_publish_failed)) > 0.0) {   /* fix1 */
+         box22_fault("motion_fault");
+         return;
+     }
+@@ -1492,8 +1503,9 @@
+ #if UDF_GRAVITY_MODE > 0
+         for (int j=0; j<3; ++j) g_used[j] = M_gravity[j];
+ #else
+-        { real gf[3]; world_vector_to_fluent(GRAVITY_WORLD, gf);
+-          for (int j=0; j<3; ++j) g_used[j] = gf[j]; } /* caller must verify case gravity */
++        /* fix1: mode 0 leaves Fluent gravity as saved in the golden case,
++         * (0,0,-3.71) = GRAVITY_WORLD; the reference must use what Fluent uses. */
++        for (int j=0; j<3; ++j) g_used[j] = GRAVITY_WORLD[j];
+ #endif
+         /* No inference from C_R spread. An unset value disables load publication. */
+         rho0 = rho_config_valid ? (double)UDF_RHO_OPERATING : 0.0;
+@@ -1654,6 +1666,8 @@
+     int path_len = snprintf(feed_tmp, sizeof(feed_tmp), "%s.tmp", feed_out);
+     if (path_len < 0 || (size_t)path_len >= sizeof(feed_tmp)) {
+         Message("UDF ERROR: feed path too long.\n");
++        box22_report("feed_path_too_long");   /* fix1 */
++        box22_publish_failed = 1;
+         return;
+     }
+     int published = 0;
+@@ -1949,7 +1963,10 @@
+             }
+         }
+     }
+-    if (!published) box22_fault("feed_publication_failed");
++    if (!published) {   /* fix1: IO rank only; all ranks stop at the next reduction */
++        box22_report("feed_publication_failed");
++        box22_publish_failed = 1;
++    }
+     prev_total_full = vol_total_full;
+     prev_diag_time = CURRENT_TIME;
+     for (int j=0;j<3;++j) prev_com_local[j] = com_liq_L[j];

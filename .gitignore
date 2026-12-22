@@ -1,38 +1,77 @@
-# MATLAB trained RL agents / checkpoints
-rlKinova_marsRover_fluent_via_files/trained_agents/
+# ---------- MATLAB / Simulink: rebuilt automatically ----------
+slprj/
+*.slxc
+*.mexa64
+*.mexw64
+*.asv
+*.autosave
+*.slx.original
+*.slx.r20*
 
-glass_liquid_sloshing_simulink/cleanup-*
-glass_liquid_sloshing_simulink/fluent-*
-glass_liquid_sloshing_simulink/libudf
-glass_liquid_sloshing_simulink/log
+# ---------- Python ----------
+.venv/
+venv/
+__pycache__/
+*.pyc
 
-glass_liquid_sloshing_simulink/vessel-res-2/cleanup-*
-glass_liquid_sloshing_simulink/vessel-res-2/fluent*
-glass_liquid_sloshing_simulink/vessel-res-2/libudf
+# ---------- Fluent: built UDF, transcripts, logs, frames, reset flags ----------
+libudf/
+cleanup-fluent-*
+*.trn
+fluent-*-error.log
+fluenterror.log
+/BOX_decay/log
+/glass_liquid_sloshing_simulink/*/log
+/glass_liquid_sloshing_simulink/*/frames/
+*.ok
+*~
 
-glass_liquid_sloshing_simulink/vessel-res-3/cleanup-*
-glass_liquid_sloshing_simulink/vessel-res-3/fluent*
-glass_liquid_sloshing_simulink/vessel-res-3/libudf
+# Cases: only the golden ones (the start state of every episode) are kept.
+# *_view and *_png differ from golden only in graphics; meshes are kept as .msh.gz.
+/glass_liquid_sloshing_simulink/**/*.cas.h5
+/glass_liquid_sloshing_simulink/**/*.dat.h5
+!/glass_liquid_sloshing_simulink/*/*_golden.cas.h5
+!/glass_liquid_sloshing_simulink/*/*_golden.dat.h5
+/glass_liquid_sloshing_simulink/**/*.msh
 
-glass_liquid_sloshing_simulink/vessel-res-4/cleanup-*
-glass_liquid_sloshing_simulink/vessel-res-4/fluent*
-glass_liquid_sloshing_simulink/vessel-res-4/libudf
+# ---------- Runs: stay on disk, not in git ----------
+/rlKinova_marsRover_fluent_via_files/data/work_dir/
+/rlKinova_marsRover_fluent_via_files/data/output/
+/rlKinova_marsRover_fluent_via_files/logs/
+/rlKinova_marsRover_fluent_via_files/savedSims/
+/rlKinova_marsRover_fluent_via_files/trained_agents/
+/rlKinova_marsRover_fluent_via_files/eval_*.mat
+/rlKinova_marsRover_fluent_via_files/envStreamState*.mat
+/rlKinova_marsRover_fluent_via_files/rngState.mat
+# To publish the tables and figures of the evaluations, replace the next line with these two:
+#   /rlKinova_marsRover_fluent_via_files/eval_results/**/*.mat
+#   /rlKinova_marsRover_fluent_via_files/eval_results/**/*.zip
+/rlKinova_marsRover_fluent_via_files/eval_results/
 
-glass_liquid_sloshing_simulink/vessel-res-7/cleanup-*
-glass_liquid_sloshing_simulink/vessel-res-7/fluent*
-glass_liquid_sloshing_simulink/vessel-res-7/libudf
+# ---------- Working notes ----------
+/BOX_decay/PLAN_*.md
 
-rlKinova_marsRover_fluent_via_files/data/work_dir
-rlKinova_marsRover_fluent_via_files/logs
-rlKinova_marsRover_fluent_via_files/savedSims
+# ---------- Leftovers of the open vessel and old diagnostics: on disk only ----------
+# (m2m_*, kinovaBallBalanceAgent.mat and rover_paths.mat are still in `main`)
+/rlKinova_marsRover_fluent_via_files/m2m_*/
+/rlKinova_marsRover_fluent_via_files/kinovaBallBalanceAgent.mat
+/rlKinova_marsRover_fluent_via_files/data/rover_paths.mat
+/rlKinova_marsRover_fluent_via_files/data/remainingMass.mat
+/rlKinova_marsRover_fluent_via_files/data/spillMass.mat
+/rlKinova_marsRover_fluent_via_files/ablateRocking.m
+/rlKinova_marsRover_fluent_via_files/surrogate/
+/rlKinova_marsRover_fluent_via_files/archive/
 
+# ---------- The project does not open without these ----------
+# They stay in git even if a personal ignore file (.git/info/exclude or the global one) lists them.
+!/rlKinova_marsRover_fluent_via_files/resources/
+!/rlKinova_marsRover_fluent_via_files/resources/**
+!/rlKinova_marsRover_fluent_via_files/data/
+!/rlKinova_marsRover_fluent_via_files/data/rover_paths_smooth_v3.mat
+
+# ---------- Other ----------
 .idea/
-
-# Generated animation frames
-glass_liquid_sloshing_simulink/vessel-res-2/animations/
-rlKinova_marsRover_fluent_via_files/data/output/
-
-# Videos
+.vscode/
 *.mp4
 *.avi
 *.mkv

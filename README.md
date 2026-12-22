@@ -1,190 +1,180 @@
+# Sloshing balance via robotic arm: closed box vessel
+
+This is the `box-vessel` branch. The earlier open vessel with spills is in [`main`](https://github.com/zhus-dika/sloshing_balance_via_roboarm/tree/main).
+
 ## 🦎 Motivation
-This project focuses on active sloshing control for planetary rover operations. A partially filled vessel is mounted on a rover and equipped with a Kinova Gen3 robotic arm that serves as an active damper for the moving liquid. Using Simscape Multibody–Fluent co-simulation, we model the interaction between the rover dynamics, the arm motion, and the free-surface liquid under reduced-gravity conditions (e.g., Mars). A reinforcement learning controller (SAC) is trained to generate arm motions that attenuate sloshing, limit spills, and stabilize the liquid center of mass while the rover follows randomized paths.
+A planetary rover carries a closed, partly filled water tank on a Kinova Gen3 arm. While the rover drives over rough terrain in Mars gravity, a reinforcement learning controller (SAC) moves four joints of the arm. It aligns the tank with the effective gravity and damps the sloshing.
+
+The rover and the arm are simulated in Simscape Multibody. The water comes from one of two interchangeable models:
+- **Fluent** – volume-of-fluid CFD that exchanges files with Simulink every 10 ms; hours per episode;
+- **surrogate** – one damped slosh mode per horizontal axis, with the same inputs, outputs and delay as the Fluent interface; minutes per episode.
+
+## 🧊 Vessel
+
+| | |
+|---|---|
+| Inner size (x sideways, y along the heading of the rover, z up) | 100 × 70 × 100 mm, closed lid |
+| Water | depth 68 mm, 0.475 kg |
+| Gravity | 3.71 m/s² |
+| First slosh modes (linear theory) | 1.69 Hz along x, 2.05 Hz along y |
+| Working mesh | coarse, 40 × 28 × 54 = 60 480 hexahedra |
+| Fluent time step | 0.5 ms, 10 iterations per step, 20 steps per exchange |
+
+Joint J6 mostly acts on the x axis of the tank, J7 on the y axis.
+
 ## 🐠 Software
 
-- Matlab R2024a
-- Ansys 2025R1
+- MATLAB R2024a or newer, not older than the release the model was last saved in, with Simulink, Simscape Multibody and Reinforcement Learning Toolbox. The arm meshes come from the [Robotics System Toolbox Robot Library Data](https://www.mathworks.com/matlabcentral/fileexchange/98714-robotics-system-toolbox-robot-library-data).
+- Ansys Fluent 2025 R1, only for the co-simulation
+- Python 3 with NumPy, only for the helper scripts
 
-## 🦋 Used models from the Mathworks Team
+## 🐌 Repository structure
 
-- Train Kinova RoboArm https://www.mathworks.com/help/reinforcement-learning/ug/train-sac-agent-for-ball-balance-control.html
-- Mars Rover https://www.mathworks.com/help/sm/ug/mars_rover.html
-## 🪲 GUIDE
-### 🐱 SIMULINK
-- Open project file `rlKinovaBallBalance.prj`
-- For 3d visualisation, change `Visualisation` option from `None` to `3D Mesh`
-- Run `TrainSACAgentForVesselWithFluidControlExample.mlx` script
-### 🐌 FLUENT
-- Run ansys server in bash
+```
+rlKinova_marsRover_fluent_via_files/      Simulink side; work from this folder
+├── rlKinovaBallBalance.prj, .slx         MATLAB project and the model
+├── startup.m, *_params*.m                rover, terrain, arm and vessel parameters
+├── sloshEMMStep.m, sloshParams.m         surrogate: equation and parameters
+├── decodeFeedBox.m                       unpacks the 30-number packet of the liquid model
+├── TrainSAC…_MLP_M28-F.mlx               training in Fluent
+├── TrainSAC…_MLP_M29-S.mlx               training on the surrogate, new or resumed
+├── CompareControllers_M29S.mlx           agent against the baselines, surrogate or Fluent
+├── SloshBaselineAgent.m                  baselines S, H, T and TS
+├── tools/                                see below
+├── data/rover_paths_smooth_v3.mat        5000 rover routes
+└── CAD, images, Libraries, …            MathWorks rover example
+glass_liquid_sloshing_simulink/           Fluent side
+├── BOX_V2_2_fix1_coarse/                 working case: UDF, mesh, golden case, reset script
+├── BOX_medium/                           the same on a medium mesh, with tests of the UDF package
+└── mesh/vessel_box_mesh.py               generates the box meshes
+BOX_decay/                                free-decay tests of the tank in Fluent
+```
+
+Tools:
+- `tools/validateSurrogateM28F.m` compares the surrogate with Fluent logs and refits its parameters.
+- `tools/pd_slosh_emulator.py` replays T and TS on a recorded run in a fraction of a second, for tuning the gains.
+- `tools/mergeWarmupM28.m` and `advanceEnvStreamM28.m` split the warm-up of a Fluent training run between two computers.
+- `tools/cleanProjectPath.m` takes caches off the MATLAB project path.
+
+**Not in git:** trained agents, logs, evaluation runs, exchange files, the built `libudf` and Simulink caches. They stay on the computer where they were made, see [.gitignore](.gitignore).
+
+## 🪲 Guide
+### 🐱 Surrogate, no Fluent needed
+1. Open `rlKinovaBallBalance.prj` once per MATLAB session. It loads the parameters and opens the model.
+2. To train, run `TrainSACAgentForVesselWithFluidControlExample_MLP_M29-S.mlx`.
+3. To evaluate, run `CompareControllers_M29S.mlx` with `liquid = 'surrogate'`. Finished runs are saved and skipped next time.
+
+### 🐌 Fluent co-simulation
+1. Create the folders that git does not keep:
+    ```
+    mkdir -p glass_liquid_sloshing_simulink/BOX_V2_2_fix1_coarse/reset
+    mkdir -p rlKinova_marsRover_fluent_via_files/data/work_dir
+    ```
+2. Start the license server and press START at http://localhost:1084/:
     ```
     ~/Documents/ansys_inc/shared_files/licensing/start_lmcenter
     ```
-- Start license manager & open http://localhost:1084/ in web browser & put button START
-- Run Fluent
+3. Start Fluent, 3D and double precision, with `BOX_V2_2_fix1_coarse` as the working directory:
     ```
     __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia fluent
     ```
-- Read case&data file [glass_liquid_sloshing_simulink/vessel-res-2/vessel_3.5x6.0x100_res-2.cas.h5](glass_liquid_sloshing_simulink/vessel-res-2/vessel_3.5x6.0x100_res-2.cas.h5)
-- Set the number of MPI processes, for example, for 4 cores is 4
-- Build & load udf file [glass_liquid_sloshing_simulink/vessel-res-2/io_fluent-simulink_udf_vessel-res-2.c](glass_liquid_sloshing_simulink/vessel-res-2/io_fluent-simulink_udf_vessel-res-2.c)
-- Activate function hooks
-- Read a scheme via GUI *File → Read → Scheme* [glass_liquid_sloshing_simulink/vessel-res-2/reset/reset_flag_vessel-res-2.scm](glass_liquid_sloshing_simulink/vessel-res-2/reset/reset_flag_vessel-res-2.scm)
-- Add cmd ```(reset-if-flag)``` in Execute Commands via GUI
+4. Build the UDF, once per computer. Read the mesh `vessel_box_coarse.msh.gz` to make the menu available, then *User-Defined → Functions → Compiled*: source `io_fluent-simulink_udf_vessel-box_BOX_V3.c`, header `box_case_config.h`, library `libudf` → Build → Load.
+5. *File → Read → Case & Data*: `vessel_box_coarse_golden.cas.h5`. This is the start state of every episode, with the water at rest.
+6. *File → Read → Scheme*: `reset_flag_box_coarse.scm`. Repeat in every Fluent session.
+7. Check the time step (0.0005 s, 10 iterations) and the Execute Command `(reset-if-flag)`: Time Step, Every 1.
+8. Start the calculation, then run `CompareControllers_M29S.mlx` with `liquid = 'fluent'`, or `TrainSAC…_MLP_M28-F.mlx`.
 
-  *Solution → Calculation Activities → Execute Commands*
+After changing the time step, run `python3 configure_case.py --rho-operating 1.138 --cfd-dt <step in s>` in the case folder and rebuild the UDF.
 
-  Details: Active — ✔︎, Execution Type → Execute Repeatedly, Every = 1
-  
-## 🦤 About observation & reward
-### 🦋 Observations are:
- 1. positions (sine & cosine of joint angles) & velocities (joint angle derivatives) of the 4 actuated joints {1-12}
- 2. volume of spills related to m_liquid_0 {13}
- 3. COM of the liquid from FLUENT {14-16}
- 4. dCOM velocity {17-19}
- 5. normal vector of the GVM block {20-22} 
- 6. lambda parameter (m_liquid/m_liquid_0) {23}
- 7. angular & linear velocities (related to platform) of the GVM block {24-29}
- 8. rover's acceleration related to GVM local system a_GVM_loc=quatToR_W2vessel{qPlate}(Mars_gravity-a_GVM) {30-32}
- 9. c_align = a_GVM / (||a_GVM||+epsilon)*dot*n_plate {33}
- 10. 1-step lag for torques: act_torque_prev {34-37}
+### 📁 Paths to change on another computer
+The paths are absolute and start with `/home/dika/Documents/liquid_sloshing/sloshing_balance_via_roboarm`.
 
-### 🐡 Rewards are:
- 1. Penalty for the agent for spills:
-    
-    ``r_vol_spill = -20*m_spill/m_liquid_0;``
- 
- 3. Penalty for agressive control effort:
-    
-    `r_aggressive_action = -0.005*((U2-U2_prev)^2+(U3-U3_prev)^2+(U6-U6_prev)^2+(U7-U7_prev)^2);`
- 
- 5. Penalty for COM velocity:
-    
-    `rd_COM = -0.1*(dCOM_x^2+dCOM_y^2+dCOM_z^2);`
- 
- 7. Reward for difference COM from COM_target:
-    
-    `r_diff_COM = exp[-2000*{(COM_x-COM_target_x)^2+(COM_y-COM_target_y)^2+(COM_z-COM_target_z)^2}];`
- 
- 9. Reward for c_align:
-     
-    `r_c_align = -0.25 * c_align`
- 
- Full reward:
- 
-    `reward = r_diff_COM + r_vol_spill + r_agressive_action + rd_COM + r_c_align.`
-   
-  **Main physical scheme**
- ![alt text](https://github.com/zhus-dika/sloshing_balance_via_roboarm/blob/main/rlKinova_marsRover_fluent_via_files/images/main_scheme.png)
-## 🐛 About agent training
-### 🐑 Randomization path
- In each episode, a random path is selected from the 28 available paths.
- <img src="https://github.com/zhus-dika/sloshing_balance_via_roboarm/blob/main/rlKinova_marsRover_fluent_via_files/images/rover_paths.png" width="600">
-### 🦞 Randomization of the rover's velocity and acceleration
- The rover’s velocity and acceleration are randomized in each episode: the target speed is sampled from the interval `v_rover∼U(0.10, 0.25)[m/s]`, and the acceleration from `a_rover∼U(0.05, 0.11)[m/s²]`.
-### 🐀 Randomization of the episode start time
- In each episode, the onset of RL control is randomized: the agent starts interacting with the environment after a random delay 
-`t_{start}∼U(0.5, 17)[s]` from the beginning of the simulation.
+| Where | What |
+|---|---|
+| Block `Fluent-Simulink` of the model | `wd`, the exchange folder |
+| UDF, the `DEFAULT_…` lines | exchange files and reset flags |
+| `reset_flag_box_coarse.scm` | `reset-case-flag`, `golden-dir` |
+| Live scripts | `projectDir` |
 
-To ensure stable and physically consistent behavior, we use an in-house PD controller in the Simulink model setup:
+## 🦤 Observation, action and reward
+### 🦋 Observation, 35 numbers
 
-**PD controller for joint warm-up**
+| Inputs | Signal | Scale |
+|---|---|---|
+| 1–12 | sin q, cos q, joint speed of J2, J3, J6, J7 | speed / 10 rad/s |
+| 13–15 | center of mass (COM) of the water, vessel axes | half of the inner size (x, y), full height (z) |
+| 16–18 | COM velocity | 0.2 m/s |
+| 19–21 | angular velocity of the vessel | 2 rad/s |
+| 22–24 | velocity of the vessel | 0.6 m/s |
+| 25–27 | effective gravity a_eff = g − a, vessel axes, smoothed over 30 ms | 10 m/s² |
+| 28 | alignment k_align (below) | – |
+| 29–31 | direction of gravity, vessel axes | – |
+| 32–35 | previous command | – |
 
- For each controlled joint (R2, R3, R6, R7) we use a simple PD controller during the warm-up phase (before `rlStartTime`).  
- The goal is to keep the arm near a desired configuration and avoid large transients while the rover settles on the terrain.
- 
- The holding torque is computed as:
- 
- `tau_hold = K_p (q_ref - q) - K_d * q'`
- 
- where:
- 
- - `q_ref` — desired joint angle (initial pose)  
- - `q` — measured joint angle  
- - `q'` — measured joint angular velocity  
- - `K_p, K_d` — proportional and derivative gains  
- 
- The resulting torque `tau_hold` is saturated and applied to the joint instead of the RL agent action while `t < rlStartTime`.
+The critics see all 35 inputs. In the actor the previous command (32–35) is masked, because it made the policy excite itself. Inside the networks the water inputs 13, 14, 16 and 17 are multiplied by 5.
 
- When `t >= rlStartTime`, a Simulink `Switch` block routes the torque command from the RL agent, effectively disabling the PD controller during the learning/control phase.
-## 🦏 Make animation 
+### 🐾 Action
+Four numbers from −1 to 1 for J2, J3, J6 and J7. Joint torque = `U0 + max_torque * action`, where `U0` compensates gravity. Passive joint springs and dampers act all the time.
 
-1. 🦩 Save video with rover
-   - in Mechanics Explorer as MJPEG-AVI (SIMULINK)
+### 🐡 Reward per step
+
+| Term | Formula |
+|---|---|
+| Alignment | `k_align = exp(-(1 - cos(theta))/0.011)`, theta is the angle between the vessel axis and a_eff |
+| Water position | `exp(-4e4*norm(COM - COM_rest)^2)`, m |
+| Water velocity | `-100*norm(dCOM)^2`, m/s |
+| Sloshing | `-0.3*min(A, 2)^2`, A is the amplitude of the first modes about the quasi-static level, mm |
+| Wall loads | small penalty, only in Fluent |
+| Change of the command | `-0.02*sum((a - a_prev).^2)` |
+| Command | `-0.05*sum(a.^2)` |
+
+![Main physical scheme](rlKinova_marsRover_fluent_via_files/images/main_scheme.png)
+
+*The scheme was drawn for the open vessel. In this branch the spill signals are gone and the liquid state comes from Fluent or the surrogate.*
+
+## 🐛 Episodes
+**Training.** Each episode takes a random route and a random target speed, U(0.10, 0.25) m/s, and acceleration, U(0.05, 0.11) m/s². The six evaluation routes are never used. The rover first settles on the ground while a PD controller holds the arm. The water starts at 10 s, the agent 0.20–0.40 s later, and the rover drives off within 1 s of the water start. The agent then acts for 10 s at 100 Hz. On the surrogate, the slosh parameters are also random in every episode.
+
+**Evaluation.** Fixed start times, no exploration noise. Routes 3560, 3443, 3161 and 984 at 0.20 m/s and 3406 at 0.25 m/s.
+
+**Baselines**
+- **S** – passive springs only
+- **H** – holds the initial joint angles
+- **T** – tilts the wrist to align the tank with a_eff
+- **TS** – T plus a correction from the measured motion of the water
+
+## 🦏 Make animation
+1. 🦩 Rover, from Mechanics Explorer:
      ```
-     mdl = 'rlKinovaBallBalance';
-     
-     smwritevideo(mdl,'rover_100fps.avi', ...
+     smwritevideo('rlKinovaBallBalance','rover_100fps.avi', ...
       'VideoFormat','motion jpeg avi', ...
       'FrameRate',100, ...
       'FrameSize',[1920 1080], ...
       'PlaybackSpeedRatio',1.0);
      ```
-   - Convert avi to mp4 in bash
      ```
-     ffmpeg -i data/output/rover_100fps.avi \
-       -c:v libx264 -pix_fmt yuv420p -crf 16 -preset medium -r 100 -movflags +faststart \
-       data/output/rover_100fps.mp4
+     ffmpeg -i rover_100fps.avi -c:v libx264 -pix_fmt yuv420p -crf 16 -preset medium -r 100 -movflags +faststart rover_100fps.mp4
      ```
-2. 🦡 Save video with vessel
-   - Save simulation frames in FLUENT
-
-     *Solution* &rarr; *Activities* &rarr; *Create* &rarr; *Solution Animations*
-
-   - Combine png files to video in bash
+2. 🦡 Vessel, from Fluent. `slosh_camera.scm` in the case folder follows the tank and saves numbered frames; its header explains the setup. At a time step of 0.5 ms, save every 20 steps to get one frame per 10 ms:
      ```
-     ffmpeg -framerate 100 -start_number 0 -i sloshing_balance_via_roboarm/glass_liquid_sloshing_simulink/animation-2_%04d.png   -vf "pad=iw+mod(iw\,2):ih+mod(ih\,2):color=white"   -c:v libx264 -pix_fmt yuv420p -crf 18 -preset medium -movflags +faststart   sloshing_balance_via_roboarm/glass_liquid_sloshing_simulink/sloshing_100fps.mp4
+     ffmpeg -framerate 100 -i frames/slosh_e001_%05d.png -c:v libx264 -pix_fmt yuv420p -crf 18 -preset medium -movflags +faststart sloshing_100fps.mp4
      ```
-3. 🦆 Combine 2 videos in bash
-   ```
-   # with TIMER
-   ffmpeg -i mars_rover+kinova_roboarm_liquid-sloshing_top.mp4 -i sloshing_100fps.mp4 \
+3. 🦆 Both in one picture, with a timer:
+     ```
+     ffmpeg -i rover_100fps.mp4 -i sloshing_100fps.mp4 \
      -filter_complex "\
-   [0:v]scale=-2:1080,setsar=1[base]; \
-   [1:v]scale=iw/2:-2,setsar=1,format=rgba,\
-   drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:\
-   text='Sloshing (Fluent)':x=10:y=10:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.5,\
-   pad=iw+8:ih+8:4:4:white[small]; \
-   [base][small]overlay=20:20:shortest=1, \
-   drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:\
-   text='t=%{pts\\:hms}':x=w-tw-20:y=h-th-20:fontsize=32:fontcolor=white:box=1:boxcolor=black@0.4" \
-     -r 100 -c:v libx264 -pix_fmt yuv420p -crf 18 -preset medium -movflags +faststart \
-     rover_slosh_pip_left_time_100fps.mp4
-   ```
-   ```
-   # high quality 
-   ffmpeg -i rover_100fps.mp4 -i sloshing_100fps.mp4 \
-   -filter_complex "\
-   [0:v]scale=-2:1080:flags=lanczos,setsar=1[base]; \
-   [1:v]scale=iw/2:-2:flags=lanczos,setsar=1,format=rgba,\
-   drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:\
-   text='Sloshing (Fluent)':x=10:y=10:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.5,\
-   pad=iw+8:ih+8:4:4:white[small]; \
-   [base][small]overlay=20:20:shortest=1, \
-   drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:\
-   text='t=%{pts\\:hms}':x=w-tw-20:y=h-th-20:fontsize=32:fontcolor=white:box=1:boxcolor=black@0.4,\
-   format=yuv420p" \
-   -c:v libx264 -preset slow -crf 17 \
-   -movflags +faststart \
-   rover_slosh_time_100fps_hq.mp4
-   ```
-   ```
-   # convert video2gif
-   ffmpeg -i rover_slosh_time_100fps_hq.mp4 \
-     -filter_complex "[0:v]fps=30,scale=640:-1:flags=lanczos,split[v0][v1]; \
-                      [v0]palettegen=stats_mode=full[pal]; \
-                      [v1][pal]paletteuse=dither=bayer:bayer_scale=1:diff_mode=rectangle:new=1" \
-     -loop 0 rover_slosh_time_100fps_hq.gif
-   ```
-   in youtube https://youtu.be/3Js5FcECwhM
-## 🐌 Repository structure
+     [0:v]scale=-2:1080:flags=lanczos,setsar=1[base]; \
+     [1:v]scale=iw/2:-2:flags=lanczos,setsar=1,format=rgba,\
+     drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:\
+     text='Sloshing (Fluent)':x=10:y=10:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.5,\
+     pad=iw+8:ih+8:4:4:white[small]; \
+     [base][small]overlay=20:20:shortest=1, \
+     drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:\
+     text='t=%{pts\\:hms}':x=w-tw-20:y=h-th-20:fontsize=32:fontcolor=white:box=1:boxcolor=black@0.4,\
+     format=yuv420p" \
+     -c:v libx264 -preset slow -crf 17 -movflags +faststart rover_slosh_time_100fps_hq.mp4
+     ```
 
-- `glass_liquid_sloshing_simulink/`
-  - VOF case model of the liquid sloshing in the vessel (`vessel-res-2/vessel_3.5x6.0x100_res-2.cas.h5`)
-  - UDF (`vessel-res-2/io_fluent-simulink_udf_vessel-res-2.c`)
-  - Reset script (`vessel-res-2/reset/reset_flag_vessel-res-2.scm`)
-- `rlKinova_marsRover_fluent_via_files/` 
-  - File-based handshake between Simulink and Fluent
-  - Simulink/Simscape models of the rover, Kinova arm `rlKinovaBallBalance.slx`
-  - RL environment blocks, reward and observation computation
-- `data/`
-  - Output videos, logs, etc.
+## 🦋 Based on MathWorks examples
+- [Train SAC agent for ball balance control](https://www.mathworks.com/help/reinforcement-learning/ug/train-sac-agent-for-ball-balance-control.html)
+- [Mars Rover](https://www.mathworks.com/help/sm/ug/mars_rover.html)
