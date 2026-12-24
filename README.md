@@ -2,6 +2,8 @@
 
 This is the `box-vessel` branch. The earlier open vessel with spills is in [`main`](https://github.com/zhus-dika/sloshing_balance_via_roboarm/tree/main).
 
+Source code for the paper *Surrogate-Based Reinforcement Learning for Sloshing Suppression by a Rover-Mounted Manipulator with Closed-Loop CFD Verification* 
+
 ## 🦎 Motivation
 A planetary rover carries a closed, partly filled water tank on a Kinova Gen3 arm. While the rover drives over rough terrain in Mars gravity, a reinforcement learning controller (SAC) moves four joints of the arm. It aligns the tank with the effective gravity and damps the sloshing.
 
