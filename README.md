@@ -185,6 +185,8 @@ Four numbers from −1 to 1 for J2, J3, J6 and J7. Joint torque = `U0 + max_torq
 
 *Rover, arm and tank in Simscape Multibody, water in Ansys Fluent. Images used courtesy of ANSYS, Inc.*
 
+or on youtube https://youtu.be/1nCQtGy7CZw
+
 ## 🦋 Based on MathWorks examples
 - [Train SAC agent for ball balance control](https://www.mathworks.com/help/reinforcement-learning/ug/train-sac-agent-for-ball-balance-control.html)
 - [Mars Rover](https://www.mathworks.com/help/sm/ug/mars_rover.html)
