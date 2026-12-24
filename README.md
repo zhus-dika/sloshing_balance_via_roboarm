@@ -1,8 +1,8 @@
 # Sloshing balance via robotic arm: closed box vessel
 
-This is the `box-vessel` branch. The earlier open vessel with spills is in [`main`](https://github.com/zhus-dika/sloshing_balance_via_roboarm/tree/main).
+Source code for the paper *Surrogate-Based Reinforcement Learning for Sloshing Suppression by a Rover-Mounted Manipulator with Closed-Loop CFD Verification* (in preparation).
 
-Source code for the paper *Surrogate-Based Reinforcement Learning for Sloshing Suppression by a Rover-Mounted Manipulator with Closed-Loop CFD Verification* 
+**Looking for the open vessel with spills?** The code of our earlier paper, *Intelligent Control of Fluid Transport on Mobile Rovers to Minimize Spillage* ([CEUR Workshop Proceedings, Vol. 4224](https://ceur-ws.org/Vol-4224/Paper7.pdf)), is kept in the branch [`open-vessel`](https://github.com/zhus-dika/sloshing_balance_via_roboarm/tree/open-vessel).
 
 ## 🦎 Motivation
 A planetary rover carries a closed, partly filled water tank on a Kinova Gen3 arm. While the rover drives over rough terrain in Mars gravity, a reinforcement learning controller (SAC) moves four joints of the arm. It aligns the tank with the effective gravity and damps the sloshing.
@@ -41,7 +41,7 @@ rlKinova_marsRover_fluent_via_files/      Simulink side; work from this folder
 ├── TrainSAC…_MLP_M28-F.mlx               training in Fluent
 ├── TrainSAC…_MLP_M29-S.mlx               training on the surrogate, new or resumed
 ├── CompareControllers_M29S.mlx           agent against the baselines, surrogate or Fluent
-├── SloshBaselineAgent.m                  baselines S, H, T and TS
+├── SloshBaselineAgent.m                  baselines S, H, T, TS and TS2
 ├── tools/                                see below
 ├── data/rover_paths_smooth_v3.mat        5000 rover routes
 ├── CAD/Geometry/kinova_meshes/           arm meshes by Kinova, BSD license
@@ -97,6 +97,7 @@ The paths are absolute and start with `/home/dika/Documents/liquid_sloshing/slos
 | Block `Fluent-Simulink` of the model | `wd`, the exchange folder |
 | UDF, the `DEFAULT_…` lines | exchange files and reset flags |
 | `reset_flag_box_coarse.scm` | `reset-case-flag`, `golden-dir` |
+| `slosh_camera_stable_v3.scm` | `slosh-frame-dir`, the folder for the frames |
 | Live scripts | `projectDir` |
 
 ## 🦤 Observation, action and reward
@@ -133,18 +134,19 @@ Four numbers from −1 to 1 for J2, J3, J6 and J7. Joint torque = `U0 + max_torq
 
 ![Main physical scheme](rlKinova_marsRover_fluent_via_files/images/main_scheme.png)
 
-*The scheme was drawn for the open vessel. In this branch the spill signals are gone and the liquid state comes from Fluent or the surrogate.*
+*Subsystem `Kinova Ball Balance` of the model. The input `state` brings the liquid from Fluent or the surrogate.*
 
 ## 🐛 Episodes
 **Training.** Each episode takes a random route and a random target speed, U(0.10, 0.25) m/s, and acceleration, U(0.05, 0.11) m/s². The six evaluation routes are never used. The rover first settles on the ground while a PD controller holds the arm. The water starts at 10 s, the agent 0.20–0.40 s later, and the rover drives off within 1 s of the water start. The agent then acts for 10 s at 100 Hz. On the surrogate, the slosh parameters are also random in every episode.
 
 **Evaluation.** Fixed start times, no exploration noise. Routes 3560, 3443, 3161 and 984 at 0.20 m/s and 3406 at 0.25 m/s.
 
-**Baselines**
-- **S** – passive springs only
-- **H** – holds the initial joint angles
-- **T** – tilts the wrist to align the tank with a_eff
+**Baselines** (names in the paper in brackets)
+- **S** (passive) – passive springs only
+- **H** (hold PD) – holds the initial joint angles
+- **T** (tilt PD) – tilts the wrist to align the tank with a_eff
 - **TS** – T plus a correction from the measured motion of the water
+- **TS2** (slosh PD) – TS with stronger gains, the version compared in the paper
 
 ## 🦏 Make animation
 1. 🦩 Rover, from Mechanics Explorer:
@@ -158,13 +160,13 @@ Four numbers from −1 to 1 for J2, J3, J6 and J7. Joint torque = `U0 + max_torq
      ```
      ffmpeg -i rover_100fps.avi -c:v libx264 -pix_fmt yuv420p -crf 16 -preset medium -r 100 -movflags +faststart rover_100fps.mp4
      ```
-2. 🦡 Vessel, from Fluent. `slosh_camera.scm` in the case folder follows the tank and saves numbered frames; its header explains the setup. At a time step of 0.5 ms, save every 20 steps to get one frame per 10 ms:
+2. 🦡 Vessel, from Fluent. `slosh_camera_stable_v3.scm` in the case folder follows the tank and saves numbered frames; its header explains the setup. At a time step of 0.5 ms, call it every 20 steps to get one frame per 10 ms:
      ```
      ffmpeg -framerate 100 -i frames/slosh_e001_%05d.png -c:v libx264 -pix_fmt yuv420p -crf 18 -preset medium -movflags +faststart sloshing_100fps.mp4
      ```
 3. 🦆 Both in one picture, with a timer:
      ```
-     ffmpeg -i rover_100fps.avi -framerate 100 -start_number 1 -i rames/slosh_e001_%05d.png \
+     ffmpeg -i rover_100fps.avi -framerate 100 -start_number 1 -i frames/slosh_e001_%05d.png \
   	-filter_complex "\
 	[0:v]scale=-2:1080:flags=lanczos,setsar=1[base]; \
 	[1:v]crop=ih*8/9:ih*8/9,scale=640:640:flags=lanczos,setsar=1,format=rgba,\
@@ -180,6 +182,7 @@ Four numbers from −1 to 1 for J2, J3, J6 and J7. Joint torque = `U0 + max_torq
      ```
      
 ![Rover with the arm and the water in the tank](rlKinova_marsRover_fluent_via_files/images/rover_slosh.gif)
+
 *Rover, arm and tank in Simscape Multibody, water in Ansys Fluent. Images used courtesy of ANSYS, Inc.*
 
 ## 🦋 Based on MathWorks examples
