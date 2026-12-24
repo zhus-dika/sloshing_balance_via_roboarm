@@ -1,46 +1,47 @@
 classdef SloshBaselineAgent < rl.agent.CustomAgent
-%SLOSHBASELINEAGENT  Регуляторы S, H, T и TS для блока RL Agent (без обучения).
+%SLOSHBASELINEAGENT  Controllers S, H, T and TS for the RL Agent block (no training).
 %
 %   agent = SloshBaselineAgent(gains, maxTorque, q0, Ts, obsInfo, actInfo)
 %   sim(env, agent, simOpts)
 %
-%   Объект ставится в блок RL Agent вместо сети. Модель, сброс, награда и запись те же, что у SAC.
-%   Вход — 35 наблюдений модели в её единицах, выход — моменты J2, J3, J6, J7 в долях max_torque.
-%   Блок прибавляет их к U0, как команды сети.
+%   The object takes the place of the network in the RL Agent block. The model, reset, reward and
+%   logging are the same as for SAC. Input: the 35 observations of the model in its units. Output:
+%   torques of J2, J3, J6, J7 as fractions of max_torque. The block adds them to U0, like the
+%   commands of the network.
 %
-%   Закон:
-%     J2, J3   tau = -Kp*dq - Kd*qd                                  держат позу q0
-%     J6, J7   s   = фильтр 2 x tau от tilt*(dq - sin(угла))         уставка кисти по a_eff
-%              r   = s - (Kv*v_COM + Kx*(COM - COM_eq))              поправка не больше maxWaveDeg
+%   Law:
+%     J2, J3   tau = -Kp*dq - Kd*qd                                  hold the pose q0
+%     J6, J7   s   = filter 2 x tau of tilt*(dq - sin(angle))        wrist setpoint from a_eff
+%              r   = s - (Kv*v_COM + Kx*(COM - COM_eq))              correction limited to maxWaveDeg
 %              tau = Kp*(r - dq) - Kd*qd + FF*s
-%     J6 отвечает за ось x сосуда (сторона 100 мм), J7 — за ось y (70 мм).
+%     J6 controls the x axis of the vessel (100 mm side) and J7 the y axis (70 mm side).
 %
-%   Поля gains: Kp, Kd (1x4: J2 J3 J6 J7), tau, maxTiltDeg, tilt (0 или 1), FF, Kv, Kx (1x2: J6 J7),
-%   maxWaveDeg. S — Kp = Kd = 0, H — tilt = 0, T — tilt = 1, TS — T и Kv, Kx.
+%   Fields of gains: Kp, Kd (1x4: J2 J3 J6 J7), tau, maxTiltDeg, tilt (0 or 1), FF, Kv, Kx (1x2: J6 J7),
+%   maxWaveDeg. S: Kp = Kd = 0. H: tilt = 0. T: tilt = 1. TS: T with Kv and Kx.
 %
-%   Два состояния фильтра на сустав обнуляет clearLawState. Объект создаётся заново на каждый прогон.
-%   replayLaw считает те же команды по записанным наблюдениям: так проверяется, что блок вызвал
-%   регулятор ровно один раз на шаг.
+%   clearLawState resets the two filter states of each joint. A new object is created for every run.
+%   replayLaw computes the same commands from the recorded observations. This checks that the block
+%   called the controller exactly once per step.
 
     properties
-        LawGains                    % усиления, см. выше
-        LawMaxTorque                % 1x4, Н·м
-        LawQ0                       % 1x4, рад
-        LawTs = 0.01                % с
-        LawState = zeros(2, 2)      % строки — ступени фильтра, столбцы — J6, J7; рад
+        LawGains                    % gains, see above
+        LawMaxTorque                % 1x4, N·m
+        LawQ0                       % 1x4, rad
+        LawTs = 0.01                % s
+        LawState = zeros(2, 2)      % rows: filter stages, columns: J6, J7; rad
     end
 
     methods
         function obj = SloshBaselineAgent(gains, maxTorque, q0, Ts, obsInfo, actInfo)
             obj = obj@rl.agent.CustomAgent();
             if nargin == 0, return, end
-            obj.LawGains = gains;
+            obj.LawGains = SloshBaselineAgent.rowGains(gains);
             obj.LawMaxTorque = reshape(double(maxTorque), 1, []);
             obj.LawQ0 = reshape(double(q0), 1, []);
             obj.LawTs = Ts;
             obj.ObservationInfo = obsInfo;
             obj.ActionInfo = actInfo;
-            obj.SampleTime = -1;    % шаг задаёт подсистема RLWrapper, как у агента M29-S
+            obj.SampleTime = -1;    % the RLWrapper subsystem sets the step, as for the M29-S agent
         end
 
         function clearLawState(obj)
@@ -60,35 +61,37 @@ classdef SloshBaselineAgent < rl.agent.CustomAgent
         end
 
         function action = learnImpl(~, ~) %#ok<STOUT>
-            error('SloshBaselineAgent:NoTraining', 'Этот регулятор не обучается. Используйте sim, а не train.');
+            error('SloshBaselineAgent:NoTraining', 'This controller does not learn. Use sim instead of train.');
         end
     end
 
     methods (Static)
         function [a, s] = controlLaw(o, s, G, maxTorque, q0, Ts)
-            % Один шаг закона. o — 35 наблюдений, s — состояние фильтра 2x2, a — 4x1 в долях предела.
+            % One step of the law. o: 35 observations, s: 2x2 filter state, a: 4x1, fractions of the limit.
             if iscell(o), o = o{1}; end
             o  = reshape(double(o), 1, []);
-            ae = 10*o(25:27);                           % a_eff в осях сосуда, м/с^2, сглажен 30 мс
+            maxTorque = reshape(double(maxTorque), 1, []);  % a column in kinova_params.m
+            q0 = reshape(double(q0), 1, []);
+            ae = 10*o(25:27);                           % a_eff in vessel axes, m/s^2, smoothed over 30 ms
             n  = sqrt(sum(ae.^2));
-            if n < 0.1                                  % пустое наблюдение: проверочный вызов
+            if n < 0.1                                  % empty observation: a test call
                 a = zeros(4, 1);
                 return
             end
-            dq  = atan2(o([1 4 7 10]), o([2 5 8 11])) - q0;     % J2 J3 J6 J7, рад
-            qd  = 10*o([3 6 9 12]);                             % рад/с
-            com = o(13:14).*[0.100 0.070]/2;                    % COM воды, м
-            v   = 0.2*o(16:17);                                 % скорость COM, м/с
-            eq  = [0.100 0.070].^2/(12*0.068).*ae(1:2)/max(abs(ae(3)), 0.1);   % COM при спокойной воде, м
+            dq  = atan2(o([1 4 7 10]), o([2 5 8 11])) - q0;     % J2 J3 J6 J7, rad
+            qd  = 10*o([3 6 9 12]);                             % rad/s
+            com = o(13:14).*[0.100 0.070]/2;                    % water COM, m
+            v   = 0.2*o(16:17);                                 % COM velocity, m/s
+            eq  = [0.100 0.070].^2/(12*0.068).*ae(1:2)/max(abs(ae(3)), 0.1);   % COM at equilibrium, m
 
-            % Уставка кисти: поворот, при котором ось сосуда идёт вдоль a_eff.
+            % Wrist setpoint: the rotation that aligns the vessel axis with a_eff.
             b = Ts/(G.tau + Ts);
             s(1, :) = s(1, :) + b*(G.tilt*(dq(3:4) - ae(1:2)/n) - s(1, :));
             s(2, :) = s(2, :) + b*(s(1, :) - s(2, :));
             maxTilt = G.maxTiltDeg*pi/180;
             ref = min(max(s(2, :), -maxTilt), maxTilt);
 
-            % Поправка на волну: скорость воды и отклонение COM от спокойного уровня.
+            % Wave correction: water velocity and COM displacement from the quasi-static equilibrium.
             maxWave = G.maxWaveDeg*pi/180;
             wave = min(max(G.Kv.*v + G.Kx.*(com - eq), -maxWave), maxWave);
 
@@ -98,12 +101,21 @@ classdef SloshBaselineAgent < rl.agent.CustomAgent
         end
 
         function U = replayLaw(O, G, maxTorque, q0, Ts)
-            % Команды закона по записанным наблюдениям O (N x 35), с нулевого состояния фильтра.
+            % Commands of the law from the recorded observations O (N x 35), starting from zero filter states.
+            G = SloshBaselineAgent.rowGains(G);
             U = zeros(size(O, 1), 4);
             s = zeros(2, 2);
             for k = 1:size(O, 1)
                 [a, s] = SloshBaselineAgent.controlLaw(O(k, :), s, G, maxTorque, q0, Ts);
                 U(k, :) = a.';
+            end
+        end
+
+        function G = rowGains(G)
+            % Gains may be given as rows or columns; the law uses rows.
+            names = fieldnames(G);
+            for k = 1:numel(names)
+                G.(names{k}) = reshape(double(G.(names{k})), 1, []);
             end
         end
     end
