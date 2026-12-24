@@ -162,19 +162,23 @@ Four numbers from −1 to 1 for J2, J3, J6 and J7. Joint torque = `U0 + max_torq
      ```
 3. 🦆 Both in one picture, with a timer:
      ```
-     ffmpeg -i rover_100fps.mp4 -i sloshing_100fps.mp4 \
-     -filter_complex "\
-     [0:v]scale=-2:1080:flags=lanczos,setsar=1[base]; \
-     [1:v]scale=iw/2:-2:flags=lanczos,setsar=1,format=rgba,\
-     drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:\
-     text='Sloshing (Fluent)':x=10:y=10:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.5,\
-     pad=iw+8:ih+8:4:4:white[small]; \
-     [base][small]overlay=20:20:shortest=1, \
-     drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:\
-     text='t=%{pts\\:hms}':x=w-tw-20:y=h-th-20:fontsize=32:fontcolor=white:box=1:boxcolor=black@0.4,\
-     format=yuv420p" \
-     -c:v libx264 -preset slow -crf 17 -movflags +faststart rover_slosh_time_100fps_hq.mp4
+     ffmpeg -i rover_100fps.avi -framerate 100 -start_number 1 -i rames/slosh_e001_%05d.png \
+  	-filter_complex "\
+	[0:v]scale=-2:1080:flags=lanczos,setsar=1[base]; \
+	[1:v]crop=ih*8/9:ih*8/9,scale=640:640:flags=lanczos,setsar=1,format=rgba,\
+	drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:\
+	text='Sloshing (Fluent)':x=10:y=10:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.5,\
+	pad=iw+8:ih+8:4:4:gray,\
+	tpad=start_duration=10.26:start_mode=clone[small]; \
+	[base][small]overlay=W-w-20:20:shortest=1, \
+	drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:\
+	text='t=%{pts\\:hms}':x=w-tw-20:y=h-th-20:fontsize=32:fontcolor=white:box=1:boxcolor=black@0.4" \
+	  -r 100 -c:v libx264 -pix_fmt yuv420p -crf 14 -preset slow -movflags +faststart \
+	  rover_slosh_pip_right_hq_100fps.mp4
      ```
+     
+![Rover with the arm and the water in the tank](rlKinova_marsRover_fluent_via_files/images/rover_slosh.gif)
+*Rover, arm and tank in Simscape Multibody, water in Ansys Fluent. Images used courtesy of ANSYS, Inc.*
 
 ## 🦋 Based on MathWorks examples
 - [Train SAC agent for ball balance control](https://www.mathworks.com/help/reinforcement-learning/ug/train-sac-agent-for-ball-balance-control.html)
