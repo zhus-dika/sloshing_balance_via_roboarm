@@ -1,0 +1,790 @@
+--- BOX_V2_1.c
++++ BOX_V2_2.c
+@@ -1,158 +1,16 @@
+-/*--------------------------------------------------------------------
+- * BOX_V2_1 -- 2026-11-13, evening. BOX_V2 below with fixes after review:
+- * - COM relative to the actual walls, always: com_liq_L is referred to the
+- *   cavity centroid minus MESH_CENTER_B (the same datum as the wall loads).
+- *   BOX_V1/V2 subtracted the drift since the first output and only up to
+- *   5 mm: an initial offset stayed, and crossing 5 mm made the COM jump.
+- *   One warning per episode if, at the first output, the cavity centroid is
+- *   more than 0.1 mm from MESH_CENTER_B (wrong MESH_CENTER_B / P_GOLDEN).
+- * - Vessel shell: UDF_SHELL_IN_FEED 0 (default) = fields 2 and 7-12 carry
+- *   the liquid only (the box shell is a separate solid in Simscape). The old
+- *   shell numbers (35 g, I up to 2.3e-3 kg*m^2) are gone. With 1, define
+- *   SHELL_M, SHELL_IXX/IYY/IZZ and SHELL_COM_Z of the box shell.
+- * - Frozen-liquid moment: I_O alpha uses the mass distribution at the start
+- *   of the window (where the jump of omega acts), w x (I_O w) its window
+- *   mean. Before, I_O at the end gave a false M_slosh at abrupt turns.
+- * - Field 30 is 0 unless the loads are complete in every CFD step of the
+- *   window: all WALL_IDS found, cavity closed, SV_WALL_SHEAR on every wall
+- *   face (if UDF_WALL_SHEAR 1). Then fields 17-29 are 0 as well; the CSV keeps
+- *   the computed values and the reason (loads_valid, bad_load_steps,
+- *   shear_missing_faces). Checked before feed.dat is published.
+- * - Operating density: 0 if a phase is compressible (density not uniform
+- *   in the cells), as Fluent does; else the smallest phase-mean density;
+- *   UDF_RHO_OPERATING >= 0 overrides (use it for Specified Operating Density).
+- * - E_slosh_kin (field 29) is the value at the end of the window, not a mean.
+- * - Vessel axes measured from the wall normals every CFD step (WALL_ROLE).
+- *   The mesh lags the commanded pose in rotation too (about omega*T/2); with
+- *   the pose axes this lag looked like a shift and an acceleration of the
+- *   datum: a false F_slosh of 2.8 mN after a 0.5 rad/s step of omega (bench).
+- *   COM, inertia and loads now use the measured axes; if they disagree with
+- *   the pose by more than 2 deg (wrong WALL_IDS), the pose axes and a warning.
+- *--------------------------------------------------------------------*/
+-/*--------------------------------------------------------------------
+- * BOX_V2 -- 2026-11-13. BOX_V1 below + loads of the liquid on the vessel.
+- * The first 16 feed.dat fields are unchanged; 14 fields are appended
+- * (UDF_WALL_LOADS 1, default; 0 = BOX_V1 behaviour with 16 fields):
+- *   17-19 F_wall_B     force of liquid+gas on the six walls, N
+- *   20-22 M_wall_O_B   moment of that force about the GVM datum O, N*m
+- *   23-25 F_slosh_B    F_wall minus the load of the same mass frozen in the vessel
+- *   26-28 M_slosh_O_B  M_wall minus the same for the moment
+- *   29    E_slosh_kin  kinetic energy of the fluid relative to the vessel, J
+- *                      (at the end of the window)
+- *   30    n_steps      CFD steps in the average; 0 = loads not available or not
+- *                      complete in this window (then fields 17-29 are 0)
+- * All vectors in vessel/GVM axes (as com_liq_L), averaged over the 10 ms
+- * output window. O = centre of the inner bottom, at its actual place in the
+- * mesh (wall-area centroid minus MESH_CENTER_B).
+- * - Every CFD step: pressure and viscous force on wall zones WALL_IDS
+- *   (4-9) and their moment, from F_P, F_AREA, F_CENTROID and SV_WALL_SHEAR,
+- *   PRINCIPAL_FACE_P + global sum. Averaging is needed: with velocities held
+- *   over each packet the mesh velocity jumps once per packet, and nearly all
+- *   of m*a falls on one CFD step out of SKIP.
+- * - F_P is the solver pressure p - rho_0*g.x (+const). Over the closed
+- *   cavity the constant cancels and rho_0*V*g is added back (rho_0 =
+- *   operating density: lightest phase, or UDF_RHO_OPERATING >= 0).
+- * - Viscous force of the liquid on a face = UDF_WALL_SHEAR_SIGN *
+- *   SV_WALL_SHEAR (-1 by default). Check against Fluent's force report
+- *   (Viscous column; CSV column F_visc_F_*). UDF_WALL_SHEAR 0 = pressure only.
+- * - Frozen-liquid load, from this window's mesh motion (velocities Fluent
+- *   used, a = dv/T) and the current mass distribution of liquid+gas:
+- *   F = m(g - a_O - alpha x r_s - w x (w x r_b)),
+- *   M_O = m r_b x g - m r_s x a_O - I_O alpha - w x (I_O w),
+- *   r_s, r_b = COM relative to O at the window start and its window mean
+- *   (the velocity jumps act at the start of a packet, gravity all along).
+- *   So F_slosh = -m(a_rel + 2 w x v_rel) of the COM, M_slosh ~ -dh_rel/dt,
+- *   both independent of the vessel's own speed.
+- * - Diagnostic CSV feed.dat.box_v2.csv: the same loads in Fluent axes,
+- *   pressure/viscous parts, frozen part, a cross-check by the momentum
+- *   balance of the cells (F = m g - dP/dt), wall area and closure.
+- *--------------------------------------------------------------------*/
+-/*--------------------------------------------------------------------
+- * BOX_V1 -- 2026-11-13. Closed box vessel, Fluent mesh vessel_box_*.msh
+- * (medium.msh = vessel_box_medium.msh.gz from vessel_box_mesh.py).
+- * Based on M16_FRAME_GUARD_V2 below: frame math, hooks (cup_ext,
+- * read_pose_from_simulink, write_props_to_simulink), handshake, reset and
+- * the 16 feed.dat fields are unchanged.
+- *
+- * Box: cavity 100 x 70 x 100 mm, origin = centre of the inner bottom,
+- * x = long side, z = vessel axis, water 68 mm. Changes:
+- * - ZONE_VESSEL_LIQ 16 -> 2 (cell zone "fluid" of vessel_box_*.msh).
+- * - RHO_W 1000 -> 998.2 (= water-liquid in Materials; m_liq = RHO_W * V).
+- * - Overflow loop off (closed box; ID 6 is now wall_xneg). Field 13 of
+- *   feed.dat (spill_in_step) is kept and is always 0.
+- * - Gravity per episode, UDF_GRAVITY_MODE (default 2). Fluent axes are the
+- *   vessel axes at the first pose, so Fluent gravity must be
+- *   R(Q0)^T * GRAVITY_WORLD. When the episode starts on a slope, the golden
+- *   case value (0,0,-3.71) is wrong by the start tilt for the whole episode.
+- *   Mode 2 writes the required vector into Fluent's gravity (M_gravity) at
+- *   the first pose and on every ADJUST call; mode 1 only compares and warns;
+- *   mode 0 behaves as V2 (prints the required vector only).
+- *   Modes 1-2 use Fluent's internal M_gravity: if Build fails on it, set 0.
+- * - Mesh check: the cavity centroid must stay at MESH_CENTER_B in vessel
+- *   axes. One warning per episode if it is off by more than MESH_CHECK_TOL
+- *   (golden case not reloaded, or the mesh does not follow the pose).
+- * - COM vs the actual walls (UDF_COM_MESH_CORRECTION, default 1). If Fluent
+- *   moves the mesh with the velocities held over each 10 ms packet, the
+- *   mesh lags the commanded pose by about v * 5 ms (0.75 mm at 0.15 m/s in
+- *   a serial test double). The liquid COM is then reported relative to the
+- *   actual walls: the drift of the zone centroid since the first output of
+- *   the episode (vessel axes, up to MESH_CHECK_TOL) is subtracted.
+- * - Diagnostic CSV renamed to feed.dat.box_v1.csv; extra columns at the end:
+- *   gravity_case_*, gravity_tilt_deg, mesh_center_err_m, v_B_* (vessel axes),
+- *   com_mesh_corr_* (correction subtracted from the COM).
+- * Open: M_VESSEL, I_VES_*, vessel_offset still describe the old vessel shell.
+- *------------------------------------------------------------------*/
+-/*--------------------------------------------------------------------
+- * M16_FRAME_GUARD_V2 -- 2026-10-11
+- * Merged: supplied FRAMEFIX + M16_COM_GUARD_V1 safeguards/diagnostics.
+- *
+- * FRAME CONTRACT (verify against the actual golden case and Simulink sensor):
+- * - pose.dat = C_W(3), Q_WB(wxyz), v_W(3), omega_W(3), all SI units.
+- * - C and v describe the SAME vessel/GVM datum; Q maps vessel to World.
+- * - In the golden Fluent case that datum is at P_GOLDEN and the vessel
+- *   coordinate axes coincide with Fluent axes (initial Fluent q = identity).
+- * - The first valid pose C0/Q0 defines a fixed World -> Fluent mapping for
+- *   this episode. It is NOT the current rotating body reference frame.
+- * - cup_ext hooks describe one rigid vessel with global Fluent velocities;
+- *   nested Relative Motion / independent bodies require separate review.
+- *
+- *   C_F = P_GOLDEN + R(Q0)^T (C_W-C0), Q_FB = conj(Q0) * Q_WB
+- *   v_F = R(Q0)^T v_W, omega_F = R(Q0)^T omega_W
+- *   x_B = R(Q_FB)^T (x_F-C_F), for BOTH COM and inertia.
+- *
+- * P_GOLDEN=(0,0,0) is inherited from FRAMEFIX, NOT inferred/proven from COM.
+- * The case gravity must be R(Q0)^T * GRAVITY_WORLD. This UDF PRINTS and LOGS
+- * that expected value after the first pose; it does NOT change case gravity.
+- * Golden phase fields must also describe the intended initial physical state.
+- *
+- * Safeguards: one pose integration per motion time; reset clears the guard;
+- * checked pose input; compute-node-only mesh work; atomic feed publication.
+- * Outward flow uses F_FLUX > 0 and is integrated every CFD step. This remains
+- * a cell-alpha estimate over OVERFLOW_BC_IDS, not exact total phase flux.
+- * The 16 feed.dat fields and field 13 positive delta(V_outside) are unchanged.
+- *
+- * Diagnostics: feed.dat.box_v1.csv (BOX_V1) beside feed.dat, appended across
+- * episodes. UDF_DIAG_OUT overrides the path; UDF_DIAG_ENABLE=0 disables CSV.
+- * mesh_center_delta_L and mesh_volume_ratio compare the volume centroid and
+- * volume of cell zone ZONE_VESSEL_LIQ against the first output (not VOF).
+- * Their constancy is expected only if this whole zone moves as a rigid body.
+- * They do not replace a mesh-marker test and cannot verify an initial offset.
+- *
+- * LIMIT: direct DT_CG/DT_Q assignment is inherited from FRAMEFIX. Matching
+- * the math does not prove Fluent's actual mesh update follows that pose.
+- * Validate mesh motion before long training; inspect the CSV for drift.
+- * No COM clipping or smoothing is performed.
+- *
+- * Install in Linux 3D Fluent: save checkpoint; stop simulations; compile ONLY
+- * this source; reload the initial case/data with normal episode reset.
+- * Existing hooks: cup_ext, read_pose_from_simulink, write_props_to_simulink.
+- * Run short motion/PD tests before training. Do not mix pre-fix replay data
+- * with new training after a confirmed change of environment dynamics.
+- * Tested with C test doubles and rigid-marker data, NOT Fluent SDK/solver.
+- *------------------------------------------------------------------*/
++/* BOX_V2_2 — 2026-11-13. Closed rigid rectangular vessel, 3D double precision.
++ * Based on the supplied BOX_V2_1. See README_RU.md for assumptions and checks.
++ * Changes: explicit operating density; measured wall axes without pose fallback;
++ * fatal geometry faults; richer diagnostics and consistent 30-field decoding.
++ * Hooks unchanged: cup_ext, read_pose_from_simulink, write_props_to_simulink.
++ * Fields 4-6 remain LIQUID COM; use decode_feed_box_v2_2.m for GVM with a shell.
++ * Compile this C source with box_case_config.h in the same working directory.
++ * Math and synthetic-log tests are supplied; Fluent SDK/solver not run here.
++ */
+ #include "udf.h"
+ #include "sg.h"
+ #include "mem.h"
++#include "box_case_config.h"
+ 
+ #include <sys/stat.h>
+ #include <unistd.h>
+@@ -165,7 +23,10 @@
+ #include <time.h>
+ 
+ /* ----------- настройки/пути ---------- */
+-#define SKIP              20
++#ifndef UDF_EXCHANGE_STEPS
++#define UDF_EXCHANGE_STEPS 20
++#endif
++#define SKIP UDF_EXCHANGE_STEPS
+ #define MAX_ATTEMPTS   1000
+ #define WAIT_US        2000000   /* 2 s; MAX_ATTEMPTS=1000 -> about 2000 s */
+ 
+@@ -214,10 +75,12 @@
+ #define ZONE_VESSEL_LIQ    2      /* BOX_V1: cell zone "fluid" of vessel_box_*.msh (was 16) */
+ #define WATER_PHASE_IDX    1
+ #define VOF_THR        1.0e-3
+-#define RHO_W        998.2       /* BOX_V1: = water-liquid in Materials (was 1000.0) */
++#ifndef RHO_W
++#define RHO_W 998.2
++#endif
+ /* BOX_V2_1: vessel shell in feed.dat fields 2 and 7-12 (m_tot, I_tot).
+- * 0 (default): the shell is a separate solid in Simscape (Brick Solid of the box),
+- *   so the feed carries the liquid only: m_tot = m_liq, I_tot = liquid about its COM.
++ * 0 (default): the feed carries liquid only; model shell mass separately if needed.
++ *   m_tot = m_liq, I_tot = liquid about its COM. A separate shell is NOT verified here.
+  * 1: the GVM block stands for shell + liquid. Define SHELL_M (kg), SHELL_IXX/IYY/IZZ
+  *   (kg*m^2 about the shell COM, vessel axes) and SHELL_COM_Z (m above the inner
+  *   bottom), e.g. from the derived mass properties of the Brick Solid in Simscape.
+@@ -255,7 +118,7 @@
+ /* Mars gravity in Simulink World axes; used only to report required case g. */
+ static const real GRAVITY_WORLD[3] = {0.0, 0.0, -3.71};
+ 
+-/* BOX_V1: gravity in Fluent for each episode (see the BOX_V1 note on top).
++/* Gravity in Fluent for each episode.
+  * 0 = print the required vector only, 1 = compare with Fluent's gravity and
+  * warn, 2 = set Fluent's gravity (M_gravity) to R(Q0)^T * GRAVITY_WORLD.
+  * Modes 1-2 use Fluent's internal M_gravity; if Build fails on it, set 0. */
+@@ -271,15 +134,14 @@
+ #define MESH_CHECK_TOL     5.0e-3   /* m: warning, cavity centroid off its place */
+ #define MESH_FIRST_TOL     1.0e-4   /* m: at the first output (mesh still at golden) */
+ 
+-/* BOX_V1: report the liquid COM relative to where the mesh actually is
+- * (removes a lag of the mesh behind the commanded pose). 0 = as V2. */
++/* Report liquid COM relative to measured walls. Required in BOX_V2_2. */
+ #ifndef UDF_COM_MESH_CORRECTION
+ #define UDF_COM_MESH_CORRECTION 1
+ #endif
+ 
+ /* ----- BOX_V2: loads of the liquid on the vessel walls ----- */
+ #ifndef UDF_WALL_LOADS
+-#define UDF_WALL_LOADS 1            /* 0: as BOX_V1, 16-field feed.dat */
++#define UDF_WALL_LOADS 1            /* required: 30-field BOX_V2_2 packet */
+ #endif
+ /* wall_bottom, wall_lid, wall_xneg, wall_xpos, wall_yneg, wall_ypos: together
+  * they must close the cavity (checked every step, see wall_closure). */
+@@ -289,7 +151,8 @@
+  * The actual vessel axes are measured from them every step (the mesh lags the
+  * commanded pose in rotation as well, by about omega*T/2). */
+ static const int WALL_ROLE[] = { -3, +3, -1, +1, -2, +2 };
+-#define AXES_TOL_DEG 2.0     /* measured axes vs commanded pose: above this, use the pose */
++#define AXES_WARN_DEG 2.0    /* diagnostic only; NEVER changes the coordinate frame */
++#define AXES_GEOM_TOL 1.0e-5 /* orthogonality and plane-normal coherence */
+ #ifndef UDF_WALL_SHEAR
+ #define UDF_WALL_SHEAR 1            /* 1: add the viscous force (SV_WALL_SHEAR) */
+ #endif
+@@ -297,9 +160,15 @@
+ #define UDF_WALL_SHEAR_SIGN (-1.0)  /* force of the liquid on a face = SIGN * SV_WALL_SHEAR */
+ #endif
+ #ifndef UDF_RHO_OPERATING
+-#define UDF_RHO_OPERATING (-1.0)    /* kg/m^3; < 0: lightest phase (Fluent's default method) */
++#define UDF_RHO_OPERATING (-1.0) /* UNSET: loads invalid until explicitly configured */
+ #endif
+ #define WALL_CLOSURE_TOL 1.0e-3      /* |sum A| / sum |A| of the walls */
++#if !UDF_WALL_LOADS || !UDF_COM_MESH_CORRECTION
++#error "BOX_V2_2 requires wall loads and measured-wall COM correction (both = 1)."
++#endif
++#if defined(RP_DOUBLE) && !RP_DOUBLE
++#error "BOX_V2_2 requires Fluent double precision (3ddp)."
++#endif
+ 
+ /* --- spill metrics --- */
+ static real vol_initial      = -1.0;  /* фиксация суммарного объёма в домене на первом шаге эпизода */
+@@ -371,6 +240,11 @@
+ static int    mom_prev_valid = 0;
+ static int    load_warning_shown = 0;
+ static int    load_first_shown = 0;
++static double mesh_axes_error = 0.0;
++static double ld_cB[3] = {0,0,0}; /* integral of actual cavity arm, pressure correction */
++static double ld_bad_faces = 0.0;
++static int rho_warning_shown = 0;
++static long run_start_wall_s = 0;
+ 
+ 
+ /* поза/скорости GVM-в-мире (из pose.dat) */
+@@ -537,6 +411,102 @@
+     quat_normalize(qF);
+ }
+ 
++
++/* BOX22_PURE_BEGIN: solver-independent routines exercised by the tests. */
++static int box22_rho_valid(double rho)
++{
++    return isfinite(rho) && rho >= 0.0;
++}
++
++static int box22_axes(const double ax9[9], const double area[3],
++                      double R[9], double *error)
++{
++    double u[3][3], maxerr = 0.0;
++    *error = 1.0;
++    for (int j=0; j<9; ++j) R[j] = NAN;
++    for (int a=0; a<3; ++a) {
++        double n2 = 0.0;
++        if (!isfinite(area[a]) || area[a] <= 0.0) return 0;
++        for (int j=0; j<3; ++j) {
++            if (!isfinite(ax9[3*a+j])) return 0;
++            n2 += ax9[3*a+j]*ax9[3*a+j];
++        }
++        const double n = sqrt(n2);
++        if (!isfinite(n) || n <= 0.0) return 0;
++        const double coherence_error = fabs(n/area[a]-1.0);
++        if (coherence_error > maxerr) maxerr = coherence_error;
++        for (int j=0; j<3; ++j) u[a][j] = ax9[3*a+j]/n;
++    }
++    for (int a=0; a<3; ++a)
++        for (int b=a+1; b<3; ++b) {
++            double dp = 0.0;
++            for (int j=0; j<3; ++j) dp += u[a][j]*u[b][j];
++            if (fabs(dp) > maxerr) maxerr = fabs(dp);
++        }
++    double ey[3] = {u[2][1]*u[0][2]-u[2][2]*u[0][1],
++                    u[2][2]*u[0][0]-u[2][0]*u[0][2],
++                    u[2][0]*u[0][1]-u[2][1]*u[0][0]};
++    const double handedness = ey[0]*u[1][0]+ey[1]*u[1][1]+ey[2]*u[1][2];
++    if (fabs(1.0-handedness) > maxerr) maxerr = fabs(1.0-handedness);
++    *error = maxerr;
++    if (maxerr > AXES_GEOM_TOL) return 0;
++    /* Remove rounding-scale nonorthogonality only after validating all axes. */
++    const double dp = u[0][0]*u[2][0]+u[0][1]*u[2][1]+u[0][2]*u[2][2];
++    double nx2 = 0.0;
++    for (int j=0; j<3; ++j) { u[0][j] -= dp*u[2][j]; nx2 += u[0][j]*u[0][j]; }
++    const double nx = sqrt(nx2);
++    if (!(nx > 0.0)) return 0;
++    for (int j=0; j<3; ++j) u[0][j] /= nx;
++    ey[0] = u[2][1]*u[0][2]-u[2][2]*u[0][1];
++    ey[1] = u[2][2]*u[0][0]-u[2][0]*u[0][2];
++    ey[2] = u[2][0]*u[0][1]-u[2][1]*u[0][0];
++    for (int j=0; j<3; ++j) { R[3*j]=u[0][j]; R[3*j+1]=ey[j]; R[3*j+2]=u[2][j]; }
++    return 1;
++}
++/* BOX22_PURE_END */
++
++static int box22_fault_reported = 0;
++static void box22_clear_error(void)
++{
++    box22_fault_reported = 0;
++    if (UDF_IO_NODE_P) {
++        char path[UDF_PATH_CAP];
++        const char *feed = resolve_path_env("UDF_FEED_OUT", DEFAULT_FEED_OUT);
++        int n = snprintf(path, sizeof(path), "%s.error", feed);
++        if (n > 0 && (size_t)n < sizeof(path)) remove(path);
++    }
++}
++
++static void box22_fault(const char *reason)
++{
++    pose_valid = 0;
++    motion_fault = 1;
++    if (!UDF_IO_NODE_P || box22_fault_reported) return;
++    box22_fault_reported = 1;
++    const char *feed = resolve_path_env("UDF_FEED_OUT", DEFAULT_FEED_OUT);
++    const char *flag = resolve_path_env("UDF_FLAG_OUT", DEFAULT_FLAG_OUT);
++    char path[UDF_PATH_CAP];
++    remove(flag); /* never leave an old successful packet ready after a fatal fault */
++    int n = snprintf(path, sizeof(path), "%s.error", feed);
++    if (n > 0 && (size_t)n < sizeof(path)) {
++        FILE *f = fopen(path, "w");
++        if (f) { fprintf(f, "BOX_V2_2 t=%.12g reset=%d: %s\n", CURRENT_TIME, reset_seq, reason); fclose(f); }
++    }
++    n = snprintf(path, sizeof(path), "%s.faults.csv", feed);
++    if (n > 0 && (size_t)n < sizeof(path)) {
++        struct stat st;
++        int header = stat(path, &st) != 0 || st.st_size == 0;
++        FILE *f = fopen(path, "a");
++        if (f) {
++            if (header) fputs("time_wall_s,pid,run_start_wall_s,reset_seq,t_s,reason\n", f);
++            fprintf(f, "%ld,%ld,%ld,%d,%.12e,%s\n", (long)time(NULL), (long)getpid(),
++                    run_start_wall_s, reset_seq, CURRENT_TIME, reason);
++            fclose(f);
++        }
++    }
++    Message("BOX_V2_2 FATAL: %s at t=%.9g; no feed published. Inspect %s.error and reset.\n",
++            reason, CURRENT_TIME, feed);
++}
+ 
+ /* Полный сброс UDF-состояния между эпизодами.
+  * Вызывается на всех compute-процессах после broadcast reset_udf.ok.
+@@ -609,6 +579,11 @@
+     mom_m_prev = 0.0;
+     for (int j = 0; j < 6; ++j) mom_S2_prev[j] = 0.0;
+     ld_bad_steps = 0;
++    ld_bad_faces = 0.0;
++    ld_cB[0] = ld_cB[1] = ld_cB[2] = 0.0;
++    mesh_axes_error = 0.0;
++    rho_warning_shown = 0;
++    box22_clear_error();
+     mesh_R_valid = 0;
+     mesh_rot_lag_deg = 0.0;
+     axes_warning_shown = 0;
+@@ -731,10 +706,11 @@
+     int do_reset = 0;
+     int case_reset_pending = 0;
+     int got_pose = 0;
++    if (run_start_wall_s == 0) run_start_wall_s = (long)time(NULL);
+     if (!startup_message_shown && UDF_IO_NODE_P) {
+-        Message("BOX_V2_1 (BOX_V1 + wall loads, review fixes) loaded; SKIP=%d; zone %d; "
++        Message("BOX_V2_2 (explicit density, measured axes, diagnostics) loaded; SKIP=%d; zone %d; "
+                 "gravity mode %d; wall loads %d (walls %d, shear %d); shell in feed %d; "
+-                "%d-column feed; diagnostic CSV feed.dat.box_v2.csv unless UDF_DIAG_ENABLE=0.\n",
++                "%d-column feed; diagnostic CSV feed.dat.box_v2_2.csv unless UDF_DIAG_ENABLE=0.\n",
+                 SKIP, ZONE_VESSEL_LIQ, UDF_GRAVITY_MODE, UDF_WALL_LOADS, N_WALLS,
+                 UDF_WALL_SHEAR, UDF_SHELL_IN_FEED, UDF_WALL_LOADS ? 30 : 16);
+         startup_message_shown = 1;
+@@ -801,7 +777,7 @@
+ 
+     /* All ranks must take the same branch before later collectives. */
+     if (UDF_GSUM((real)motion_fault) > 0.0) {
+-        pose_valid = 0;
++        box22_fault("motion_fault");
+         return;
+     }
+ 
+@@ -1054,7 +1030,7 @@
+         resolve_path_env("UDF_FEED_OUT", DEFAULT_FEED_OUT);
+ 
+     if (UDF_GSUM((real)motion_fault) > 0.0) {
+-        pose_valid = 0;
++        box22_fault("motion_fault");
+         return;
+     }
+ 
+@@ -1063,9 +1039,7 @@
+ 
+     if (fabs(CURRENT_TIME - t_prev_out) <= TIME_EPS) return;
+     if (t_prev_out >= 0.0 && CURRENT_TIME < t_prev_out - TIME_EPS) {
+-        pose_valid = 0;
+-        if (UDF_IO_NODE_P)
+-            Message("UDF ERROR: output time moved backwards; reset required.\n");
++        box22_fault("output_time_rewind");
+         return;
+     }
+     t_prev_out = CURRENT_TIME;
+@@ -1077,6 +1051,7 @@
+ 	real outflow_step_vol = 0.0;  /* m^3 during this CFD step */
+     real backflow_mix_step = 0.0; /* kg of mixture during this CFD step */
+ 	const real dt = RP_Get_Real("physical-time-step");
++    if (!isfinite(dt) || dt <= 0.0) { box22_fault("invalid_time_step"); return; }
+ 
+ 	for (int i = 0; i < N_OVERFLOW; ++i) {
+ 	    Thread *tf = Lookup_Thread(d, OVERFLOW_BC_IDS[i]);  /* ЭТО face-thread СМЕСИ */
+@@ -1125,13 +1100,17 @@
+         double sw[16];          /* Fp(3) Fv(3) Mp(3) Mv(3) about cgS, sum |A| r (3), sum |A| */
+         double sa[3] = {0.0, 0.0, 0.0};   /* sum of area vectors: closure check */
+         int found = 0;
++        double wall_area[N_WALLS];
++        double axis_area[3] = {0,0,0};
++        double geometry_bad_faces = 0.0, load_bad_faces = 0.0;
++        for (int i=0; i<N_WALLS; ++i) wall_area[i] = 0.0;
+         double shear_missing_faces = 0.0;   /* BOX_V2_1: wall faces without SV_WALL_SHEAR */
+         double ax9[9] = {0,0,0, 0,0,0, 0,0,0}; /* BOX_V2_1: sum of +-A per vessel axis */
+         for (int j = 0; j < 16; ++j) sw[j] = 0.0;
+         for (int i = 0; i < N_WALLS; ++i) {
+             Thread *tf = Lookup_Thread(d, WALL_IDS[i]);
+             if (!tf) continue;
+-            ++found;
++            /* found is computed from globally present wall faces below. */
+             const int ax_k = abs(WALL_ROLE[i]) - 1;
+             const double ax_s = (WALL_ROLE[i] > 0) ? 1.0 : -1.0;
+ #if UDF_WALL_SHEAR
+@@ -1149,13 +1128,21 @@
+                 const double p = F_P(f, tf);
+                 const double r[3] = {xf[0]-cgS[0], xf[1]-cgS[1], xf[2]-cgS[2]};
+                 const double am = sqrt((double)A[0]*A[0] + (double)A[1]*A[1] + (double)A[2]*A[2]);
+-                const double fp[3] = {p*A[0], p*A[1], p*A[2]};
++                if (!isfinite(am) || am <= 0.0 || !isfinite(xf[0]) ||
++                    !isfinite(xf[1]) || !isfinite(xf[2])) { geometry_bad_faces += 1.0; continue; }
++                wall_area[i] += am;
++                const double pg = isfinite(p) ? p : 0.0;
++                if (!isfinite(p)) load_bad_faces += 1.0;
++                const double fp[3] = {pg*A[0], pg*A[1], pg*A[2]};
+                 double fv[3] = {0.0, 0.0, 0.0};
+ #if UDF_WALL_SHEAR
+                 if (shear_ok)
+                     for (int j = 0; j < 3; ++j)
+                         fv[j] = UDF_WALL_SHEAR_SIGN * F_STORAGE_R_N3V(f, tf, SV_WALL_SHEAR)[j];
+ #endif
++                for (int j=0; j<3; ++j) {
++                    if (!isfinite(fv[j])) { load_bad_faces += 1.0; fv[j] = 0.0; }
++                }
+                 for (int j = 0; j < 3; ++j) {
+                     sw[j] += fp[j]; sw[3+j] += fv[j]; sa[j] += A[j];
+                     ax9[3*ax_k + j] += ax_s*A[j];
+@@ -1174,36 +1161,32 @@
+         for (int j = 0; j < 3; ++j) sa[j] = UDF_GSUM(sa[j]);
+         shear_missing_faces = UDF_GSUM(shear_missing_faces);
+         for (int j = 0; j < 9; ++j) ax9[j] = UDF_GSUM(ax9[j]);
+-        {   /* BOX_V2_1: actual vessel axes from the wall normals (same on every rank) */
+-            double ex[3] = {ax9[0], ax9[1], ax9[2]}, ez[3] = {ax9[6], ax9[7], ax9[8]}, ey[3];
+-            const double nz = sqrt(ez[0]*ez[0] + ez[1]*ez[1] + ez[2]*ez[2]);
++        geometry_bad_faces = UDF_GSUM(geometry_bad_faces);
++        load_bad_faces = UDF_GSUM(load_bad_faces);
++        ld_bad_faces += load_bad_faces;
++        for (int i=0; i<N_WALLS; ++i) {
++            wall_area[i] = UDF_GSUM(wall_area[i]);
++            if (wall_area[i] > 0.0) ++found;
++            axis_area[abs(WALL_ROLE[i])-1] += wall_area[i];
++        }
++        /* Geometric validity is independent of the commanded pose. */
++        mesh_R_valid = box22_axes(ax9, axis_area, mesh_R, &mesh_axes_error);
++        const double closure = (sw[15] > 0.0)
++            ? sqrt(sa[0]*sa[0]+sa[1]*sa[1]+sa[2]*sa[2])/sw[15] : 1.0;
++        if (found != N_WALLS || geometry_bad_faces > 0.0 || !mesh_R_valid ||
++            !isfinite(closure) || closure > WALL_CLOSURE_TOL) {
++            box22_fault("invalid_wall_geometry_or_axes");
++            return; /* no replacement by the pose axes, and no invalid COM packet */
++        }
++        {
+             real Rq[9];
+             quat_to_rot_matrix(qS, Rq);
+-            mesh_R_valid = 0;
+-            if (found == N_WALLS && nz > 0.0) {
+-                for (int j = 0; j < 3; ++j) ez[j] /= nz;
+-                const double dp = ex[0]*ez[0] + ex[1]*ez[1] + ex[2]*ez[2];
+-                for (int j = 0; j < 3; ++j) ex[j] -= dp*ez[j];
+-                const double nx = sqrt(ex[0]*ex[0] + ex[1]*ex[1] + ex[2]*ex[2]);
+-                if (nx > 0.0) {
+-                    for (int j = 0; j < 3; ++j) ex[j] /= nx;
+-                    ey[0] = ez[1]*ex[2] - ez[2]*ex[1];
+-                    ey[1] = ez[2]*ex[0] - ez[0]*ex[2];
+-                    ey[2] = ez[0]*ex[1] - ez[1]*ex[0];
+-                    double tr = 0.0, Rm[9];
+-                    for (int a = 0; a < 3; ++a) { Rm[3*a] = ex[a]; Rm[3*a+1] = ey[a]; Rm[3*a+2] = ez[a]; }
+-                    for (int j = 0; j < 9; ++j) tr += Rm[j]*Rq[j];      /* trace(Rm^T Rq) */
+-                    double cang = 0.5*(tr - 1.0);
+-                    if (cang > 1.0) cang = 1.0;
+-                    if (cang < -1.0) cang = -1.0;
+-                    mesh_rot_lag_deg = acos(cang)*UDF_RAD2DEG;
+-                    if (mesh_rot_lag_deg <= AXES_TOL_DEG) {
+-                        for (int j = 0; j < 9; ++j) mesh_R[j] = Rm[j];
+-                        mesh_R_valid = 1;
+-                    }
+-                }
+-            }
+-            if (!mesh_R_valid) for (int j = 0; j < 9; ++j) mesh_R[j] = Rq[j];
++            double tr = 0.0;
++            for (int j=0; j<9; ++j) tr += mesh_R[j]*Rq[j];
++            double ca = 0.5*(tr-1.0);
++            if (ca > 1.0) ca = 1.0;
++            if (ca < -1.0) ca = -1.0;
++            mesh_rot_lag_deg = acos(ca)*UDF_RAD2DEG;
+         }
+         ld_walls = found;
+         ld_shear_missing = (int)(shear_missing_faces + 0.5);
+@@ -1211,7 +1194,7 @@
+             const double clos = (sw[15] > 0.0)
+                 ? sqrt(sa[0]*sa[0] + sa[1]*sa[1] + sa[2]*sa[2])/sw[15] : 1.0;
+             if (found != N_WALLS || sw[15] <= 0.0 || clos > WALL_CLOSURE_TOL ||
+-                shear_missing_faces > 0.5)
++                shear_missing_faces > 0.5 || load_bad_faces > 0.0)
+                 ++ld_bad_steps;
+         }
+         if (sw[15] > 0.0 && dt > 0.0) {
+@@ -1230,6 +1213,7 @@
+                 ld_Fv[j] += sw[3+j]*dt;
+                 ld_M[j]  += M[j]*dt;
+                 ld_dO[j]  = dO[j];
++                ld_cB[j] += cB[j]*dt;
+             }
+             ld_T += dt;
+             ++ld_steps;
+@@ -1288,7 +1272,10 @@
+                 for (int j=0; j<3; ++j) vessel_mesh_moment[j] += cell_vol*xc_world[j];
+ #if UDF_WALL_LOADS
+                 {
+-                    const double dmc = (double)C_R(c, t)*cell_vol;
++                    const double rho_mix = (double)C_R(c, t);
++                    if (!isfinite(rho_mix) || rho_mix <= 0.0 || !isfinite(C_U(c,t)) ||
++                        !isfinite(C_V(c,t)) || !isfinite(C_W(c,t))) { bad_cells += 1.0; continue; }
++                    const double dmc = rho_mix*cell_vol;
+                     const double r[3] = {xc_world[0]-cgF[0]-ld_dO[0],
+                                          xc_world[1]-cgF[1]-ld_dO[1],
+                                          xc_world[2]-cgF[2]-ld_dO[2]};
+@@ -1311,7 +1298,11 @@
+                         Thread *tq = THREAD_SUB_THREAD(t, q);
+                         if (!tq) continue;
+                         const double a = C_VOF(c, tq);
+-                        ph_rv[q] += a*C_R(c, tq)*cell_vol;
++                        const double rq_cell = C_R(c, tq);
++                        if (!isfinite(a) || !isfinite(rq_cell) || rq_cell <= 0.0) {
++                            bad_cells += 1.0; continue;
++                        }
++                        ph_rv[q] += a*rq_cell*cell_vol;
+                         ph_v[q]  += a*cell_vol;
+                         if (a > 1.0e-6) {   /* BOX_V2_1: density spread of the phase */
+                             const double rq = C_R(c, tq);
+@@ -1375,26 +1366,19 @@
+             Message("UDF ERROR: bad cells=%g, vessel cells=%g; "
+                     "feed suppressed, inspect mesh/zone %d.\n",
+                     bad_cells, vessel_cells, ZONE_VESSEL_LIQ);
+-        pose_valid = 0;
++        box22_fault("bad_cells_or_empty_vessel");
+         return;
+     }
+ 
+-    /* BOX_V1: where the vessel zone actually is, in vessel axes (all ranks).
+-     * If the mesh lags the commanded pose (cgF, qF), the liquid COM is
+-     * reported relative to the actual walls: the drift of the zone centroid
+-     * since the first output of the episode is subtracted (if <= tol). */
++    /* Actual cavity centroid and measured wall axes on every compute rank.
++     * Position/angle discrepancies are diagnostics, never frame-switch gates. */
+     real com_mesh_corr[3] = {0.0, 0.0, 0.0};
+     real mesh_first_err = -1.0;   /* BOX_V2_1: cavity centroid vs MESH_CENTER_B, first output */
+     double R_use[9], x_cav[3];    /* BOX_V2_1: actual vessel axes (columns) and cavity centroid */
+     int orient_measured = 0;
+-    {
+-        real Rq[9];
+-        quat_to_rot_matrix(qF, Rq);
+-        for (int j=0; j<9; ++j) R_use[j] = Rq[j];
+-#if UDF_WALL_LOADS
+-        if (mesh_R_valid) { for (int j=0; j<9; ++j) R_use[j] = mesh_R[j]; orient_measured = 1; }
+-#endif
+-    }
++    if (!mesh_R_valid) { box22_fault("no_measured_axes_for_COM"); return; }
++    for (int j=0; j<9; ++j) R_use[j] = mesh_R[j];
++    orient_measured = 1;
+     {
+         real mc[3], rel[3], loc[3];
+         for (int j=0; j<3; ++j) {
+@@ -1502,24 +1486,17 @@
+     double F_mom_F[3] = {NAN,NAN,NAN}, M_mom_F[3] = {NAN,NAN,NAN};
+     double a_O[3] = {0,0,0}, alpha_F[3] = {0,0,0}, O_F[3], g_used[3], rho0 = 0.0, T_load = ld_T;
+     const int steps_win = ld_steps, bad_win = ld_bad_steps;   /* BOX_V2_1 */
+-    int gas_compressible = 0;
++    const int rho_config_valid = box22_rho_valid((double)UDF_RHO_OPERATING);
++    const double bad_faces_win = ld_bad_faces;
+     {
+ #if UDF_GRAVITY_MODE > 0
+         for (int j=0; j<3; ++j) g_used[j] = M_gravity[j];
+ #else
+-        for (int j=0; j<3; ++j) g_used[j] = GRAVITY_WORLD[j];  /* golden case value */
+-#endif
+-        for (int q=0; q<2; ++q)   /* BOX_V2_1: a compressible phase -> rho_0 = 0, as Fluent */
+-            if (ph_v[q] > 0.0 && ph_max[q] > ph_min[q] &&
+-                ph_max[q] - ph_min[q] > 1.0e-6*fabs(ph_rv[q]/ph_v[q])) gas_compressible = 1;
+-        if (UDF_RHO_OPERATING >= 0.0) rho0 = UDF_RHO_OPERATING;
+-        else if (gas_compressible) rho0 = 0.0;
+-        else {
+-            rho0 = -1.0;
+-            for (int q=0; q<2; ++q)
+-                if (ph_v[q] > 0.0 && (rho0 < 0.0 || ph_rv[q]/ph_v[q] < rho0)) rho0 = ph_rv[q]/ph_v[q];
+-            if (rho0 < 0.0) rho0 = 0.0;
+-        }
++        { real gf[3]; world_vector_to_fluent(GRAVITY_WORLD, gf);
++          for (int j=0; j<3; ++j) g_used[j] = gf[j]; } /* caller must verify case gravity */
++#endif
++        /* No inference from C_R spread. An unset value disables load publication. */
++        rho0 = rho_config_valid ? (double)UDF_RHO_OPERATING : 0.0;
+         for (int j=0; j<3; ++j) O_F[j] = cgF[j] + ld_dO[j];
+         double rc[3] = {0,0,0}, mrc[3] = {0,0,0}, vO[3];
+         const double w[3] = {applied_wF[0], applied_wF[1], applied_wF[2]};
+@@ -1531,9 +1508,8 @@
+         if (ld_steps > 0 && T_load > 0.0 && mx_m > 0.0) {
+             const double T = T_load, m = mx_m, V = vessel_mesh_volume;
+             double cB[3];
+-            for (int a = 0; a < 3; ++a)   /* BOX_V2_1: measured axes */
+-                cB[a] = R_use[3*a]*MESH_CENTER_B[0] + R_use[3*a+1]*MESH_CENTER_B[1] + R_use[3*a+2]*MESH_CENTER_B[2];
+-            n_load = (bad_win == 0) ? steps_win : 0;   /* BOX_V2_1: complete in every step */
++            for (int a=0; a<3; ++a) cB[a] = ld_cB[a]/T; /* window mean, not end orientation */
++            n_load = (bad_win == 0 && steps_win == SKIP && rho_config_valid) ? steps_win : 0;   /* BOX_V2_1: complete in every step */
+             for (int j=0; j<3; ++j) {
+                 F_p_raw[j] = ld_Fp[j]/T;
+                 F_visc[j]  = ld_Fv[j]/T;
+@@ -1613,6 +1589,11 @@
+                              - (vO[0]*mx_P[1] - vO[1]*mx_P[0]);
+             }
+             E_slosh_kin = mx_Ek;
++            for (int j=0; j<3; ++j) {
++                if (!isfinite(F_wall_B[j]) || !isfinite(M_wall_B[j]) ||
++                    !isfinite(F_slosh_B[j]) || !isfinite(M_slosh_B[j])) n_load = 0;
++            }
++            if (!isfinite(E_slosh_kin) || E_slosh_kin < 0.0) n_load = 0;
+             if (n_load == 0) {   /* BOX_V2_1: incomplete loads are not published as data */
+                 for (int j=0; j<3; ++j) F_wall_B[j] = M_wall_B[j] = F_slosh_B[j] = M_slosh_B[j] = 0.0;
+                 E_slosh_kin = 0.0;
+@@ -1624,12 +1605,13 @@
+             mom_S2_prev[j] = mx_S2[j]; mom_S2_prev[3+j] = mx_S2[3+j];
+             if (j == 0) mom_m_prev = mx_m;
+             win_vO_prev[j] = vO[j]; win_w_prev[j] = w[j];
+-            ld_Fp[j] = ld_Fv[j] = ld_M[j] = 0.0;
++            ld_Fp[j] = ld_Fv[j] = ld_M[j] = ld_cB[j] = 0.0;
+         }
+         mom_prev_valid = (mx_m > 0.0);
+         ld_T = 0.0;
+         ld_steps = 0;
+         ld_bad_steps = 0;
++        ld_bad_faces = 0.0;
+     }
+ #endif
+ 
+@@ -1692,7 +1674,8 @@
+             com_sys_W[0], com_sys_W[1], com_sys_W[2]
+         );
+ #if UDF_WALL_LOADS
+-        /* BOX_V2: fields 17-30 (vessel axes, averaged over this window) */
++        /* Fields 17-28: window-mean loads resolved in endpoint body axes.
++         * Field 29: instantaneous endpoint kinetic energy. Field 30: valid steps. */
+         if (written > 0)
+             written = fprintf(fp,
+                 " %.9e %.9e %.9e %.9e %.9e %.9e"  /* F_wall_B, M_wall_O_B */
+@@ -1703,8 +1686,9 @@
+                 E_slosh_kin, n_load);
+ #endif
+         if (written > 0) written = fprintf(fp, "\n");
++        int io_bad = ferror(fp);
+         int closed = fclose(fp);
+-        if (written > 0 && closed == 0 && rename(feed_tmp, feed_out) == 0) {
++        if (written > 0 && !io_bad && closed == 0 && rename(feed_tmp, feed_out) == 0) {
+             FILE *fl = fopen(flag_out, "w");
+             if (fl) published = (fclose(fl) == 0);
+         }
+@@ -1771,11 +1755,14 @@
+     real vB_diag[3];
+     quat_rotate_inverse(qF, vF_diag, vB_diag);
+ #if UDF_WALL_LOADS
+-    if (!axes_warning_shown && ld_walls == N_WALLS && !orient_measured) {
+-        Message("UDF WARNING: wall normals give vessel axes %.2f deg away from the pose: "
+-                "check WALL_IDS / WALL_ROLE (or the DT_Q order); COM and loads use the pose "
+-                "orientation in this window.\n", mesh_rot_lag_deg);
++    if (!axes_warning_shown && mesh_rot_lag_deg > AXES_WARN_DEG) {
++        Message("BOX_V2_2 WARNING: mesh/pose lag %.3f deg; measured wall axes retained.\n", mesh_rot_lag_deg);
+         axes_warning_shown = 1;
++    }
++    if (!rho_warning_shown && !rho_config_valid) {
++        Message("BOX_V2_2 ERROR: UDF_RHO_OPERATING is UNSET/invalid. Load fields are zero, "
++                "field 30 = 0. Set the actual Fluent operating density using configure_case.py.\n");
++        rho_warning_shown = 1;
+     }
+ #endif
+     if (mesh_first_err > MESH_FIRST_TOL)   /* BOX_V2_1: once per episode */
+@@ -1818,7 +1805,7 @@
+                 "at rest with the vessel); wall area %.4g m^2, rho_0 %.4g kg/m^3%s.\n",
+                 F_wall_F[0], F_wall_F[1], F_wall_F[2],
+                 F_rig_F[0], F_rig_F[1], F_rig_F[2], ld_area, rho0,
+-                gas_compressible ? " (compressible phase)" : "");
++                rho_config_valid ? " (explicit operating density)" : " (UNSET)");
+         load_first_shown = 1;
+     }
+ #endif
+@@ -1826,7 +1813,7 @@
+     const char *diag_enable = resolve_path_env("UDF_DIAG_ENABLE", "1");
+     if (strcmp(diag_enable, "0") != 0) {
+         char diag_default[UDF_PATH_CAP];
+-        int npath = snprintf(diag_default, sizeof(diag_default), "%s.box_v2.csv", feed_out);
++        int npath = snprintf(diag_default, sizeof(diag_default), "%s.box_v2_2.csv", feed_out);
+         if (npath >= 0 && (size_t)npath < sizeof(diag_default)) {
+             const char *diag_path = resolve_path_env("UDF_DIAG_OUT", diag_default);
+             struct stat ds;
+@@ -1868,7 +1855,17 @@
+                     "gravity_used_F_x,gravity_used_F_y,gravity_used_F_z,"
+                     "m_mix_kg,rho_operating,E_slosh_kin_J,wall_area_m2,wall_closure,"
+                     "n_walls,n_load_steps,T_load_s,loads_valid,bad_load_steps,shear_missing_faces,"
+-                    "gas_compressible,orient_measured,mesh_rot_lag_deg", df);
++                    "rho_config_valid,orient_measured,mesh_rot_lag_deg,"
++                    "udf_schema,run_start_wall_s,n_load_steps_raw,nonfinite_load_faces,axes_geometry_error,"
++                    "R_FB_00,R_FB_01,R_FB_02,R_FB_10,R_FB_11,R_FB_12,R_FB_20,R_FB_21,R_FB_22,"
++                    "cfg_rho_operating,cfg_rho_liquid,cfg_shell_in_feed,cfg_wall_shear,cfg_gravity_mode,"
++                    "rho_liquid_mean_kg_m3,rho_liquid_min_kg_m3,rho_liquid_max_kg_m3,"
++                    "m_gvm_kg,COM_GVM_B_x_m,COM_GVM_B_y_m,COM_GVM_B_z_m,"
++                    "I_GVM_xx,I_GVM_yy,I_GVM_zz,I_GVM_xy,I_GVM_yz,I_GVM_xz,"
++                    "shell_mass_kg,shell_COM_B_x_m,shell_COM_B_y_m,shell_COM_B_z_m,"
++                    "cavity_center_B_x_m,cavity_center_B_y_m,cavity_center_B_z_m,"
++                    "liquid_volume_unfiltered_m3,liquid_mass_actual_kg,cfd_dt_s,expected_skip,"
++                    "applied_v_F_x,applied_v_F_y,applied_v_F_z,applied_w_F_x,applied_w_F_y,applied_w_F_z", df);
+ #endif
+                 if (needs_header) fputc('\n', df);
+                 fprintf(df, "%ld,%ld,%d,%d,%.12e,%.12e,%d",
+@@ -1921,8 +1918,23 @@
+                 for (size_t j=0;j<sizeof(v2_values)/sizeof(v2_values[0]);++j)
+                     fprintf(df,",%.12e",v2_values[j]);
+                 fprintf(df,",%d,%d,%.12e,%d,%d,%d,%d",ld_walls,n_load,T_load,n_load > 0,
+-                        bad_win,ld_shear_missing,gas_compressible);
++                        bad_win,ld_shear_missing,rho_config_valid);
+                 fprintf(df,",%d,%.12e",orient_measured,mesh_rot_lag_deg);
++                fprintf(df, ",220,%ld,%d,%.12e,%.12e", run_start_wall_s, steps_win, bad_faces_win, mesh_axes_error);
++                for (int j=0; j<9; ++j) fprintf(df, ",%.12e", R_use[j]);
++                const double box22_values[] = {
++                    (double)UDF_RHO_OPERATING, RHO_W, UDF_SHELL_IN_FEED, UDF_WALL_SHEAR, UDF_GRAVITY_MODE,
++                    ph_v[WATER_PHASE_IDX] > 0.0 ? ph_rv[WATER_PHASE_IDX]/ph_v[WATER_PHASE_IDX] : NAN,
++                    ph_min[WATER_PHASE_IDX], ph_max[WATER_PHASE_IDX],
++                    m_tot, com_sys_L[0], com_sys_L[1], com_sys_L[2],
++                    I_tot_L[0], I_tot_L[1], I_tot_L[2], I_tot_L[3], I_tot_L[4], I_tot_L[5],
++                    M_VESSEL, vessel_offset[0], vessel_offset[1], vessel_offset[2],
++                    MESH_CENTER_B[0], MESH_CENTER_B[1], MESH_CENTER_B[2],
++                    ph_v[WATER_PHASE_IDX], ph_rv[WATER_PHASE_IDX], dt, SKIP,
++                    applied_vF[0], applied_vF[1], applied_vF[2], applied_wF[0], applied_wF[1], applied_wF[2]
++                };
++                for (size_t j=0; j<sizeof(box22_values)/sizeof(box22_values[0]); ++j)
++                    fprintf(df, ",%.12e", box22_values[j]);
+ #endif
+                 fputc('\n',df);
+                 int diag_bad = ferror(df);
+@@ -1937,6 +1949,7 @@
+             }
+         }
+     }
++    if (!published) box22_fault("feed_publication_failed");
+     prev_total_full = vol_total_full;
+     prev_diag_time = CURRENT_TIME;
+     for (int j=0;j<3;++j) prev_com_local[j] = com_liq_L[j];

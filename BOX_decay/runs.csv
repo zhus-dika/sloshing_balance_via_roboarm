@@ -1,0 +1,7 @@
+run,axis,mesh,dt_s,steps,g_m_s2,initial_hook,f_theory_Hz,com0_mm
+X_C1,x,coarse,0.001,10000,3.71,box_init_x,1.694435,0.641851
+Y_C1,y,coarse,0.001,10000,3.71,box_init_y,2.049097,0.314302
+X_C2,x,coarse,0.0005,20000,3.71,box_init_x,1.694435,0.641851
+Y_C2,y,coarse,0.0005,20000,3.71,box_init_y,2.049097,0.314302
+X_M2,x,medium,0.0005,20000,3.71,box_init_x,1.694435,0.642004
+Y_M2,y,medium,0.0005,20000,3.71,box_init_y,2.049097,0.314472

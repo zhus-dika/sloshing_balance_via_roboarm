@@ -1,0 +1,31 @@
+{
+  "date": "2026-11-13",
+  "python": "3.12.14",
+  "numpy": "2.3.5",
+  "scipy": "1.17.0",
+  "command": "python -m unittest discover -s tests -v",
+  "python_test_cases": 39,
+  "passed": 39,
+  "failed": 0,
+  "groups": {
+    "C_math_and_frames": 9,
+    "C_syntax_test_case_with_6_stub_configurations": 1,
+    "log_audit": 17,
+    "resolution_comparison": 5,
+    "configuration": 4,
+    "independent_reference_comparison": 3
+  },
+  "cli_smoke_checks": {
+    "clean_rest": "PASS, exit 0",
+    "unconfirmed_balance": "WARN, exit 3",
+    "identical_comparison": "PASS, exit 0",
+    "early_stop": "FAIL, exit 1"
+  },
+  "Fluent_execution": "NOT RUN",
+  "Fluent_SDK_build": "NOT RUN",
+  "MATLAB_tests": "9 supplied, NOT RUN",
+  "Simscape_model_modified": false,
+  "input_BOX_V2_1_sha256": "57bb72dc01366452b1f205ffe026bd21f12603904ae210fbce2c9ce3c12a752d",
+  "output_BOX_V2_2_sha256": "06bae816c7f527059bb43e4b3a4d565501ebbf7c8ed57eee508f8487796a14f9",
+  "important": "Synthetic fixtures are not Fluent results. Configure actual operating density before simulation. Tolerances are provisional engineering criteria."
+}

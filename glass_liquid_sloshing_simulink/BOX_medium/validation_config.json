@@ -1,0 +1,106 @@
+{
+  "schema": 220,
+  "operating_density_kg_m3": 1.138,
+  "liquid_density_kg_m3": 998.2,
+  "cavity_size_m": [
+    0.1,
+    0.07,
+    0.1
+  ],
+  "cavity_center_B_m": [
+    0.0,
+    0.0,
+    0.05
+  ],
+  "initial_fill_height_m": 0.068,
+  "gravity_world_m_s2": [
+    0.0,
+    0.0,
+    -3.71
+  ],
+  "exchange_period_s": 0.01,
+  "cfd_dt_s": 0.0005,
+  "steps_per_exchange": 20,
+  "shell_mass_kg": 0.0,
+  "shell_com_B_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "shell_inertia_diagonal_kg_m2": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "require_wall_shear": true,
+  "settle_time_s": 1.0,
+  "min_samples_after_settle": 50,
+  "mass_drift_relative": {
+    "warn": 0.0001,
+    "fail": 0.001
+  },
+  "initial_mass_relative": {
+    "warn": 0.001,
+    "fail": 0.005
+  },
+  "mesh_volume_drift_relative": {
+    "warn": 1e-07,
+    "fail": 1e-05
+  },
+  "cavity_volume_relative": {
+    "warn": 1e-06,
+    "fail": 0.0001
+  },
+  "vof_filter_mass_fraction": {
+    "warn": 1e-05,
+    "fail": 0.0001
+  },
+  "pose_rotation_lag_deg": {
+    "warn": 0.5,
+    "fail": 2.0
+  },
+  "pose_translation_lag_m": {
+    "warn": 0.001,
+    "fail": 0.005
+  },
+  "gravity_error_m_s2": {
+    "warn": 1e-06,
+    "fail": 0.0001
+  },
+  "wall_closure": {
+    "warn": 1e-07,
+    "fail": 0.001
+  },
+  "density_match_relative": {
+    "warn": 1e-06,
+    "fail": 0.0001
+  },
+  "static_force_N": {
+    "warn": 0.001,
+    "fail": 0.003
+  },
+  "static_moment_Nm": {
+    "warn": 2e-05,
+    "fail": 0.0001
+  },
+  "static_com_drift_m": {
+    "warn": 5e-05,
+    "fail": 0.0002
+  },
+  "static_energy_J": {
+    "warn": 1e-07,
+    "fail": 1e-06
+  },
+  "force_balance_abs_N": 0.001,
+  "moment_balance_abs_Nm": 0.0001,
+  "balance_relative": 0.005,
+  "balance_fail_ratio": 3.0,
+  "convergence_com_abs_m": 5e-05,
+  "convergence_force_abs_N": 0.0001,
+  "convergence_moment_abs_Nm": 1e-05,
+  "convergence_relative": 0.05,
+  "gas_mass_fraction": {
+    "warn": 0.001,
+    "fail": 0.01
+  }
+}
